@@ -1,0 +1,125 @@
+export type UserRole = 'citizen' | 'admin';
+
+export interface User {
+  id: string;
+  name: string;
+  email: string;
+  role: UserRole;
+  phone?: string;
+  state?: string;
+  savedServiceIds: string[];
+  createdAt: string;
+}
+
+export interface AuthState {
+  user: User | null;
+  token: string | null;
+  isAuthenticated: boolean;
+  isLoading: boolean;
+}
+
+export type ServiceCategory = 
+  | 'identity' 
+  | 'certificates' 
+  | 'welfare' 
+  | 'transport' 
+  | 'business' 
+  | 'education';
+
+export interface ApplicationStep {
+  stepNumber: number;
+  title: string;
+  description: string;
+}
+
+export interface FAQ {
+  question: string;
+  answer: string;
+}
+
+export interface GovernmentService {
+  id: string;
+  title: string;
+  code: string;
+  category: ServiceCategory;
+  shortDescription: string;
+  fullDescription: string;
+  eligibility: string[];
+  requiredDocuments: string[];
+  requiredDocumentsCount: number;
+  processingTime: string;
+  fee: string;
+  officialPortalUrl: string;
+  officialPortalName: string;
+  iconName: string;
+  steps: ApplicationStep[];
+  faqs: FAQ[];
+  isPopular?: boolean;
+}
+
+export interface DocumentItem {
+  id: string;
+  name: string;
+  category: 'identity' | 'address' | 'dob' | 'income' | 'business' | 'other';
+  description: string;
+  acceptableProofs: string[];
+  instructions: string;
+  services: string[];
+}
+
+export type CenterType = 'csc' | 'aadhaar' | 'passport' | 'taluk' | 'eseva';
+
+export interface ServiceCenter {
+  id: string;
+  name: string;
+  type: CenterType;
+  address: string;
+  city: string;
+  state: string;
+  pincode: string;
+  lat: number;
+  lng: number;
+  phone: string;
+  email?: string;
+  openingHours: string;
+  workingDays: string;
+  servicesOffered: string[];
+  distanceKm?: number;
+}
+
+export interface ChatMessage {
+  id: string;
+  sender: 'user' | 'assistant';
+  text: string;
+  timestamp: string;
+  isError?: boolean;
+  suggestedActions?: {
+    label: string;
+    link?: string;
+    action?: string;
+  }[];
+}
+
+export interface AdminStats {
+  totalUsers: number;
+  totalServices: number;
+  totalDocuments: number;
+  totalCenters: number;
+  totalQueries: number;
+  resolutionRate: number;
+  queriesByMonth: {
+    month: string;
+    queries: number;
+    resolved: number;
+  }[];
+  servicesByCategory: {
+    name: string;
+    value: number;
+  }[];
+  centersByType: {
+    name: string;
+    count: number;
+  }[];
+}
+
+export type SupportedLanguage = 'en' | 'ta' | 'te' | 'hi';
