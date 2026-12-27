@@ -16,12 +16,15 @@ import LoginPage from './pages/Auth/LoginPage';
 import RegisterPage from './pages/Auth/RegisterPage';
 import ForgotPasswordPage from './pages/Auth/ForgotPasswordPage';
 import ProfilePage from './pages/Auth/ProfilePage';
+import AuthCallbackPage from './pages/Auth/AuthCallbackPage';
 
 // Admin Pages
 import AdminDashboardPage from './pages/Admin/AdminDashboardPage';
 import AdminServicesPage from './pages/Admin/AdminServicesPage';
+import AdminDocumentsPage from './pages/Admin/AdminDocumentsPage';
 import AdminCentersPage from './pages/Admin/AdminCentersPage';
 import AdminUsersPage from './pages/Admin/AdminUsersPage';
+import AdminLogsPage from './pages/Admin/AdminLogsPage';
 
 import ProtectedRoute from './components/ProtectedRoute';
 
@@ -41,6 +44,7 @@ export const App: React.FC = () => {
         <Route path="login" element={<LoginPage />} />
         <Route path="register" element={<RegisterPage />} />
         <Route path="forgot-password" element={<ForgotPasswordPage />} />
+        <Route path="auth/callback" element={<AuthCallbackPage />} />
 
         {/* Citizen Protected Profile */}
         <Route
@@ -64,11 +68,12 @@ export const App: React.FC = () => {
       >
         <Route index element={<AdminDashboardPage />} />
         <Route path="services" element={<AdminServicesPage />} />
+        <Route path="documents" element={<AdminDocumentsPage />} />
         <Route path="centers" element={<AdminCentersPage />} />
         <Route path="users" element={<AdminUsersPage />} />
+        <Route path="logs" element={<AdminLogsPage />} />
       </Route>
 
-      {/* Fallback route */}
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
   );

@@ -2,6 +2,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_current_admin_user, get_db
+from app.core.rate_limit import get_client_ip
 from app.models.user import User
 from app.schemas.document import DocumentResponse
 from app.schemas.service import (
@@ -127,7 +128,7 @@ async def create_service(
     db: AsyncSession = Depends(get_db),
 ):
     service = GovService(db)
-    ip = request.client.host if request.client else None
+    ip = get_client_ip(request)
     return await service.create_service(data, admin_user, ip)
 
 
@@ -144,7 +145,7 @@ async def update_service(
     db: AsyncSession = Depends(get_db),
 ):
     service = GovService(db)
-    ip = request.client.host if request.client else None
+    ip = get_client_ip(request)
     return await service.update_service(service_id, data, admin_user, ip)
 
 
@@ -159,6 +160,6 @@ async def delete_service(
     db: AsyncSession = Depends(get_db),
 ):
     service = GovService(db)
-    ip = request.client.host if request.client else None
+    ip = get_client_ip(request)
     await service.delete_service(service_id, admin_user, ip)
     return {"status": "success", "message": f"Service '{service_id}' successfully deleted."}

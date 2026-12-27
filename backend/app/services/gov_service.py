@@ -111,7 +111,10 @@ class GovService:
             processing_time=service.processing_time,
             official_portal_url=service.official_portal_url,
             official_portal_name=service.official_portal_name,
-            disclaimer="Guidance is based on verified official guidelines. Always confirm current rules on the official government portal before making financial or legal commitments.",
+            disclaimer=(
+                "Guidance is based on verified official guidelines. Always confirm current rules "
+                "on the official government portal before making financial or legal commitments."
+            ),
         )
 
     async def create_service(
@@ -120,7 +123,6 @@ class GovService:
         admin_user: User,
         ip_address: Optional[str] = None,
     ) -> ServiceResponse:
-        # Check existing code
         existing_code = await self.repo.get_by_code(data.code)
         if existing_code:
             raise HTTPException(
@@ -135,6 +137,7 @@ class GovService:
 
         service_dict = data.model_dump(exclude={"steps", "faqs", "id"})
         service_dict["id"] = service_id
+        service_dict["category"] = service_dict["category"].lower().strip()
         service_dict["required_documents_count"] = len(data.required_documents or [])
 
         steps_data = [s.model_dump() for s in data.steps]
@@ -142,7 +145,6 @@ class GovService:
 
         created = await self.repo.create_service(service_dict, steps_data, faqs_data)
 
-        # Audit log
         await self.audit_repo.log_action(
             admin_id=admin_user.id,
             admin_email=admin_user.email,
@@ -152,7 +154,7 @@ class GovService:
             details={"title": data.title, "code": data.code},
             ip_address=ip_address,
         )
-
+        await self.db.commit()
         return self._to_response(created)
 
     async def update_service(
@@ -170,6 +172,15 @@ class GovService:
             )
 
         update_dict = data.model_dump(exclude_unset=True, exclude={"steps", "faqs"})
+        if "code" in update_dict and update_dict["code"] and update_dict["code"] != service.code:
+            conflict = await self.repo.get_by_code(update_dict["code"])
+            if conflict and conflict.id != service_id:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"A service with code '{update_dict['code']}' already exists.",
+                )
+        if "category" in update_dict and update_dict["category"]:
+            update_dict["category"] = update_dict["category"].lower().strip()
         if "required_documents" in update_dict and update_dict["required_documents"] is not None:
             update_dict["required_documents_count"] = len(update_dict["required_documents"])
 
@@ -187,7 +198,7 @@ class GovService:
             details={"updated_fields": list(update_dict.keys())},
             ip_address=ip_address,
         )
-
+        await self.db.commit()
         return self._to_response(updated)
 
     async def delete_service(
@@ -203,7 +214,8 @@ class GovService:
                 detail=f"Service with ID '{service_id}' not found.",
             )
 
-        success = await self.repo.delete_service(service_id)
+        deleted_title = service.title
+        success = await self.repo.delete_service(service)
 
         await self.audit_repo.log_action(
             admin_id=admin_user.id,
@@ -211,8 +223,8 @@ class GovService:
             action="DELETE",
             entity_type="SERVICE",
             entity_id=service_id,
-            details={"deleted_title": service.title},
+            details={"deleted_title": deleted_title},
             ip_address=ip_address,
         )
-
+        await self.db.commit()
         return success

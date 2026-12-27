@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional
 from app.schemas.common import CamelModel
 
 
@@ -41,3 +41,38 @@ class AuditLogResponse(CamelModel):
     details: Dict[str, Any] = {}
     ip_address: Optional[str] = None
     created_at: datetime
+
+
+class AdminUserRoleUpdate(CamelModel):
+    role: Literal["citizen", "admin"]
+
+
+class AdminUserStatusUpdate(CamelModel):
+    is_active: bool
+
+
+class AIProviderHealthItem(CamelModel):
+    key_slot: str
+    provider: str
+    key_env_var: str
+    priority: int
+    model: str
+    configured: bool
+    status: str
+    success_count: int
+    failure_count: int
+    last_latency_ms: Optional[float] = None
+    last_error_type: Optional[str] = None
+    last_error_message: Optional[str] = None
+    last_checked_at: Optional[datetime] = None
+    cooldown_remaining_seconds: float = 0.0
+
+
+class AIProvidersStatusResponse(CamelModel):
+    primary_provider: str
+    fallback_chain: List[str]
+    timeout_seconds: float
+    connect_timeout_seconds: float = 3.0
+    total_deadline_seconds: float = 16.0
+    cooldown_seconds: float = 30.0
+    providers: List[AIProviderHealthItem]

@@ -134,7 +134,7 @@ npm install
 ### Step 3: Configure Environment Variables
 Copy `.env.example` to `.env`:
 ```env
-VITE_API_BASE_URL=http://localhost:8000/api
+VITE_API_BASE_URL=http://127.0.0.1:8000/api
 VITE_APP_NAME="e-Governance Assistance System"
 ```
 
@@ -165,7 +165,7 @@ For rapid testing and grading, use the one-click demo buttons on the login page:
 ## 🌐 7. Backend API Connection Protocol
 
 The frontend uses a centralized Axios client at `src/api/client.ts` configured with interceptors:
-- **Base URL**: Defaults to `VITE_API_BASE_URL` (`http://localhost:8000/api`).
+- **Base URL**: Defaults to `VITE_API_BASE_URL` (`http://127.0.0.1:8000/api`).
 - **Authorization**: Attaches `Authorization: Bearer <token>` automatically when logged in.
 - **Offline / Standalone Fallback**: When the backend server is not running, the application gracefully provides verified civic catalog data so demonstration is guaranteed never to fail.
 

@@ -16,8 +16,9 @@ import {
   Bookmark,
   Share2
 } from 'lucide-react';
+import { getApiErrorMessage } from '../api/client';
 import { GovernmentService } from '../types';
-import { useAuth } from '../context/AuthContext';
+import { useAuth } from '../context/useAuth';
 import { useToast } from '../context/ToastContext';
 
 interface ServiceDetailsProps {
@@ -26,8 +27,8 @@ interface ServiceDetailsProps {
 
 export const ServiceDetails: React.FC<ServiceDetailsProps> = ({ service }) => {
   const { t } = useTranslation();
-  const { isServiceSaved, toggleSaveService, isAuthenticated } = useAuth();
-  const { success, info } = useToast();
+  const { isServiceSaved, toggleSaveService, isAuthenticated, isLoading: isAuthLoading } = useAuth();
+  const { success, info, error: showError } = useToast();
   const [openFaqIndex, setOpenFaqIndex] = useState<number | null>(0);
 
   const isSaved = isServiceSaved(service.id);
@@ -39,16 +40,21 @@ export const ServiceDetails: React.FC<ServiceDetailsProps> = ({ service }) => {
     }
   };
 
-  const handleBookmark = () => {
+  const handleBookmark = async () => {
+    if (isAuthLoading) return;
     if (!isAuthenticated) {
       info('Please sign in to save this service to your profile');
       return;
     }
-    toggleSaveService(service.id);
-    if (!isSaved) {
-      success(`Saved "${service.title}"!`);
-    } else {
-      info(`Removed "${service.title}" from saved services.`);
+    try {
+      const nowSaved = await toggleSaveService(service.id);
+      if (nowSaved) {
+        success(`Saved "${service.title}"!`);
+      } else {
+        info(`Removed "${service.title}" from saved services.`);
+      }
+    } catch (err) {
+      showError(getApiErrorMessage(err, 'Failed to update saved services.'));
     }
   };
 

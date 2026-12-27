@@ -1,5 +1,6 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { useNavigate } from 'react-router-dom';
 import {
   Send,
   Trash2,
@@ -9,21 +10,68 @@ import {
   AlertCircle,
   ExternalLink,
   ChevronRight,
-  Globe
+  Globe,
 } from 'lucide-react';
-import { ChatMessage, SupportedLanguage } from '../types';
+import { CHAT_SESSION_KEY, getApiErrorMessage } from '../api/client';
 import chatbotService from '../services/chatbotService';
-import { useNavigate } from 'react-router-dom';
+import { ChatMessage, SuggestedAction, SupportedLanguage } from '../types';
 
 interface ChatWindowProps {
   initialLanguage?: SupportedLanguage;
 }
 
-// Simple, robust markdown renderer for civic assistant responses
-const MarkdownContent: React.FC<{ content: string; onAction?: (action: string) => void }> = ({
-  content,
-  onAction,
-}) => {
+function isSafeHref(url: string): boolean {
+  if (url.startsWith('/')) return true;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  } catch {
+    return false;
+  }
+}
+
+function renderFormattedText(text: string): React.ReactNode {
+  const tokenRegex = /(\*\*[^*]+\*\*|\*[^*]+\*|\[[^\]]+\]\([^)]+\))/g;
+  const segments = text.split(tokenRegex);
+
+  return segments.map((segment, i) => {
+    if (segment.startsWith('**') && segment.endsWith('**')) {
+      return (
+        <strong key={i} className="font-bold text-navy-900 dark:text-white">
+          {segment.slice(2, -2)}
+        </strong>
+      );
+    }
+    if (segment.startsWith('*') && segment.endsWith('*') && segment.length > 2) {
+      return (
+        <em key={i} className="italic">
+          {segment.slice(1, -1)}
+        </em>
+      );
+    }
+    const linkMatch = segment.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
+    if (linkMatch) {
+      const [, label, href] = linkMatch;
+      if (isSafeHref(href)) {
+        return (
+          <a
+            key={i}
+            href={href}
+            target={href.startsWith('http') ? '_blank' : undefined}
+            rel={href.startsWith('http') ? 'noopener noreferrer' : undefined}
+            className="text-teal font-semibold underline hover:text-teal-600"
+          >
+            {label}
+          </a>
+        );
+      }
+      return label;
+    }
+    return segment;
+  });
+}
+
+const MarkdownContent: React.FC<{ content: string }> = ({ content }) => {
   const lines = content.split('\n');
 
   return (
@@ -33,7 +81,10 @@ const MarkdownContent: React.FC<{ content: string; onAction?: (action: string) =
 
         if (trimmed.startsWith('### ')) {
           return (
-            <h4 key={idx} className="font-extrabold text-sm sm:text-base text-navy-900 dark:text-white mt-2 mb-1">
+            <h4
+              key={idx}
+              className="font-extrabold text-sm sm:text-base text-navy-900 dark:text-white mt-2 mb-1"
+            >
               {trimmed.replace('### ', '')}
             </h4>
           );
@@ -44,7 +95,7 @@ const MarkdownContent: React.FC<{ content: string; onAction?: (action: string) =
           return (
             <div key={idx} className="flex items-start gap-2 pl-2">
               <span className="w-1.5 h-1.5 rounded-full bg-teal shrink-0 mt-1.5" />
-              <span>{renderFormattedText(itemText, onAction)}</span>
+              <span>{renderFormattedText(itemText)}</span>
             </div>
           );
         }
@@ -53,15 +104,7 @@ const MarkdownContent: React.FC<{ content: string; onAction?: (action: string) =
           return (
             <div key={idx} className="flex items-start gap-2 pl-2">
               <span className="font-bold text-teal shrink-0">{trimmed.match(/^\d+\./)?.[0]}</span>
-              <span>{renderFormattedText(trimmed.replace(/^\d+\.\s/, ''), onAction)}</span>
-            </div>
-          );
-        }
-
-        if (trimmed.startsWith('💡') || trimmed.startsWith('👉')) {
-          return (
-            <div key={idx} className="p-2.5 rounded-xl bg-gold/15 border border-gold/30 text-navy-900 dark:text-white text-xs font-medium my-2">
-              {trimmed}
+              <span>{renderFormattedText(trimmed.replace(/^\d+\.\s/, ''))}</span>
             </div>
           );
         }
@@ -70,28 +113,11 @@ const MarkdownContent: React.FC<{ content: string; onAction?: (action: string) =
           return <div key={idx} className="h-1" />;
         }
 
-        return <p key={idx}>{renderFormattedText(trimmed, onAction)}</p>;
+        return <p key={idx}>{renderFormattedText(trimmed)}</p>;
       })}
     </div>
   );
 };
-
-// Formats **bold**, *italic*, and [links](url)
-function renderFormattedText(text: string, onAction?: (action: string) => void): React.ReactNode {
-  // Regex to split by bold **...**
-  const parts = text.split(/(\*\*.*?\*\*)/g);
-
-  return parts.map((part, i) => {
-    if (part.startsWith('**') && part.endsWith('**')) {
-      return (
-        <strong key={i} className="font-bold text-navy-900 dark:text-white">
-          {part.slice(2, -2)}
-        </strong>
-      );
-    }
-    return part;
-  });
-}
 
 export const ChatWindow: React.FC<ChatWindowProps> = ({ initialLanguage = 'en' }) => {
   const { t, i18n } = useTranslation();
@@ -100,12 +126,13 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ initialLanguage = 'en' }
   const [selectedLang, setSelectedLang] = useState<SupportedLanguage>(
     (i18n.language.split('-')[0] as SupportedLanguage) || initialLanguage
   );
+  const [conversationId, setConversationId] = useState<string | null>(null);
 
   const initialWelcomeText: Record<SupportedLanguage, string> = {
-    en: "Namaste! I am your AI Citizen Guidance Assistant. How can I help you today with government documents, eligibility, or services?",
-    ta: "வணக்கம்! நான் உங்கள் அரசு சேவைகள் AI வழிகாட்டி. பான் கார்டு, ஆதார், பாஸ்போர்ட் மற்றும் சான்றிதழ்கள் குறித்து என்ன உதவி வேண்டும்?",
-    te: "నమస్కారం! నేను మీ పౌర AI సహాయకుడిని. పాన్ కార్డ్, ఆధార్, పాస్‌పోర్ట్ లేదా ఇతర ప్రభుత్వ సేవల గురించి ఎలా సహాయపడగలను?",
-    hi: "नमस्ते! मैं आपका नागरिक ई-गवर्नेंस एआई सहायक हूँ। आज मैं सरकारी दस्तावेजों, पात्रता अथवा सेवाओं में आपकी क्या सहायता कर सकता हूँ?"
+    en: 'Namaste! I am your AI Citizen Guidance Assistant. How can I help you today with government documents, eligibility, or services?',
+    ta: 'வணக்கம்! நான் உங்கள் அரசு சேவைகள் AI வழிகாட்டி. பான் கார்டு, ஆதார், பாஸ்போர்ட் மற்றும் சான்றிதழ்கள் குறித்து என்ன உதவி வேண்டும்?',
+    te: 'నమస్కారం! నేను మీ పౌర AI సహాయకుడిని. పాన్ కార్డ్, ఆధార్, పాస్‌పోర్ట్ లేదా ఇతర ప్రభుత్వ సేవల గురించి ఎలా సహాయపడగలను?',
+    hi: 'नमस्ते! मैं आपका नागरिक ई-गवर्नेंस एआई सहायक हूँ। आज मैं सरकारी दस्तावेजों, पात्रता अथवा सेवाओं में आपकी क्या सहायता कर सकता हूँ?',
   };
 
   const [messages, setMessages] = useState<ChatMessage[]>([
@@ -127,33 +154,29 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ initialLanguage = 'en' }
       'How can I update my Aadhaar address?',
       'Where can I apply for Voter ID?',
       'Find nearby government service centers.',
-      'What is the fee for an Indian Passport?'
+      'What is the fee for an Indian Passport?',
     ],
     ta: [
       'பான் கார்டுக்கு என்ன ஆவணங்கள் தேவை?',
       'ஆதார் முகவரியை எவ்வாறு மாற்றுவது?',
       'வாக்காளர் அடையாள அட்டைக்கு எங்கு விண்ணப்பிப்பது?',
-      'அருகிலுள்ள அரசு சேவை மையங்கள்.'
+      'அருகிலுள்ள அரசு சேவை மையங்கள்.',
     ],
     te: [
       'పాన్ కార్డ్ కోసం అవసరమైన పత్రాలు ఏమిటి?',
       'ఆధార్ చిరునామాను ఎలా మార్చాలి?',
-      'ఓటరు గుర్తింపు కార్డు కోసం ఎక్కడ దరఖాస్తు చేయాలి?'
+      'ఓటరు గుర్తింపు కార్డు కోసం ఎక్కడ దరఖాస్తు చేయాలి?',
     ],
     hi: [
       'पैन कार्ड हेतु क्या दस्तावेज़ आवश्यक हैं?',
       'आधार कार्ड में पता कैसे सुधारें?',
       'मतदाता पहचान पत्र के लिए कहां आवेदन करें?',
-      'नजदीकी सरकारी सेवा केंद्र खोजें।'
-    ]
-  };
-
-  const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+      'नजदीकी सरकारी सेवा केंद्र खोजें।',
+    ],
   };
 
   useEffect(() => {
-    scrollToBottom();
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, isThinking]);
 
   const handleSend = async (questionToSend?: string) => {
@@ -172,20 +195,28 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ initialLanguage = 'en' }
     setIsThinking(true);
 
     try {
-      const response = await chatbotService.askQuestion(text, selectedLang);
+      const response = await chatbotService.askQuestion(text, selectedLang, conversationId);
+      if (response.conversationId) {
+        setConversationId(response.conversationId);
+      }
+
       const assistantMsg: ChatMessage = {
         id: `asst-${Date.now()}`,
         sender: 'assistant',
         text: response.answer,
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         suggestedActions: response.suggestedActions,
+        sources: response.sources,
       };
       setMessages((prev) => [...prev, assistantMsg]);
-    } catch {
+    } catch (err) {
       const errorMsg: ChatMessage = {
         id: `err-${Date.now()}`,
         sender: 'assistant',
-        text: "I encountered a network issue while retrieving official guidelines. Please check your connection or try again.",
+        text: getApiErrorMessage(
+          err,
+          'Unable to reach the Civic AI backend service. Please verify the API server is running and try again.'
+        ),
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
         isError: true,
       };
@@ -195,7 +226,9 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ initialLanguage = 'en' }
     }
   };
 
-  const handleClear = () => {
+  const handleClear = async () => {
+    const activeConvId = conversationId;
+    setConversationId(null);
     setMessages([
       {
         id: `msg-${Date.now()}`,
@@ -204,12 +237,16 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ initialLanguage = 'en' }
         timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       },
     ]);
+    if (activeConvId) {
+      await chatbotService.deleteConversation(activeConvId).catch(() => undefined);
+    }
+    sessionStorage.removeItem(CHAT_SESSION_KEY);
   };
 
-  const handleActionClick = (action: { label: string; action?: string; link?: string }) => {
-    if (action.action) {
+  const handleActionClick = (action: SuggestedAction) => {
+    if (action.action && action.action.startsWith('/')) {
       navigate(action.action);
-    } else if (action.link) {
+    } else if (action.link && isSafeHref(action.link)) {
       window.open(action.link, '_blank', 'noopener,noreferrer');
     }
   };
@@ -232,15 +269,12 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ initialLanguage = 'en' }
                 Verified AI
               </span>
             </div>
-            <p className="text-[11px] text-slate-300">
-              {t('chatbot.subtitle')}
-            </p>
+            <p className="text-[11px] text-slate-300">{t('chatbot.subtitle')}</p>
           </div>
         </div>
 
-        {/* Controls: Language and Clear */}
+        {/* Language and Clear */}
         <div className="flex items-center gap-2">
-          {/* Chat Language Selector */}
           <div className="flex items-center bg-navy-800/80 rounded-xl border border-navy-700 p-1">
             <Globe className="w-3.5 h-3.5 text-teal ml-1.5 mr-1" />
             {(['en', 'ta', 'te', 'hi'] as SupportedLanguage[]).map((code) => (
@@ -279,9 +313,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ initialLanguage = 'en' }
             >
               <div
                 className={`w-8 h-8 rounded-xl flex items-center justify-center shrink-0 ${
-                  isUser
-                    ? 'bg-navy-900 text-white'
-                    : 'bg-teal text-white shadow-sm'
+                  isUser ? 'bg-navy-900 text-white' : 'bg-teal text-white shadow-sm'
                 }`}
               >
                 {isUser ? <User className="w-4 h-4" /> : <Bot className="w-4 h-4" />}
@@ -298,7 +330,6 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ initialLanguage = 'en' }
               >
                 <MarkdownContent content={msg.text} />
 
-                {/* Suggested Action Buttons if present */}
                 {msg.suggestedActions && msg.suggestedActions.length > 0 && (
                   <div className="mt-4 pt-3 border-t border-slate-100 dark:border-navy-700/80 flex flex-wrap gap-2">
                     {msg.suggestedActions.map((action, aIdx) => (
@@ -308,7 +339,11 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ initialLanguage = 'en' }
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg bg-teal-50 dark:bg-teal-950/50 hover:bg-teal text-teal-700 dark:text-teal-300 hover:text-white border border-teal-200 dark:border-teal-800 transition-all active:scale-95"
                       >
                         <span>{action.label}</span>
-                        {action.link ? <ExternalLink className="w-3 h-3" /> : <ChevronRight className="w-3 h-3" />}
+                        {action.link ? (
+                          <ExternalLink className="w-3 h-3" />
+                        ) : (
+                          <ChevronRight className="w-3 h-3" />
+                        )}
                       </button>
                     ))}
                   </div>
@@ -326,7 +361,6 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({ initialLanguage = 'en' }
           );
         })}
 
-        {/* Thinking Indicator */}
         {isThinking && (
           <div className="flex items-start gap-3">
             <div className="w-8 h-8 rounded-xl bg-teal text-white flex items-center justify-center shrink-0 animate-pulse">

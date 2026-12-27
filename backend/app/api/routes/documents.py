@@ -2,6 +2,7 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_current_admin_user, get_db
+from app.core.rate_limit import get_client_ip
 from app.models.user import User
 from app.schemas.document import DocumentCreate, DocumentResponse, DocumentUpdate
 from app.services.document_service import DocumentService
@@ -58,7 +59,7 @@ async def create_document(
     db: AsyncSession = Depends(get_db),
 ):
     service = DocumentService(db)
-    ip = request.client.host if request.client else None
+    ip = get_client_ip(request)
     return await service.create_document(data, admin_user, ip)
 
 
@@ -75,7 +76,7 @@ async def update_document(
     db: AsyncSession = Depends(get_db),
 ):
     service = DocumentService(db)
-    ip = request.client.host if request.client else None
+    ip = get_client_ip(request)
     return await service.update_document(document_id, data, admin_user, ip)
 
 
@@ -90,6 +91,6 @@ async def delete_document(
     db: AsyncSession = Depends(get_db),
 ):
     service = DocumentService(db)
-    ip = request.client.host if request.client else None
+    ip = get_client_ip(request)
     await service.delete_document(document_id, admin_user, ip)
     return {"status": "success", "message": f"Document '{document_id}' successfully deleted."}

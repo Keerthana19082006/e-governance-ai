@@ -2,67 +2,71 @@ import React, { useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import * as z from 'zod';
-import { Link, useNavigate, useLocation } from 'react-router-dom';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { ShieldCheck, Mail, Lock, LogIn, Sparkles, User, Shield } from 'lucide-react';
-import { useAuth } from '../../context/AuthContext';
+import { ShieldCheck, Mail, Lock, LogIn, AlertCircle } from 'lucide-react';
+import { useAuth } from '../../context/useAuth';
 import { useToast } from '../../context/ToastContext';
 import FormInput from '../../components/FormInput';
 
 const loginSchema = z.object({
   email: z.string().email('Please enter a valid email address'),
-  password: z.string().min(6, 'Password must be at least 6 characters'),
+  password: z.string().min(1, 'Password is required'),
 });
 
 type LoginFormData = z.infer<typeof loginSchema>;
 
 export const LoginPage: React.FC = () => {
   const { t } = useTranslation();
-  const { login } = useAuth();
-  const { success, error } = useToast();
+  const { login, signInWithGoogle, isSupabaseEnabled } = useAuth();
+  const { success, error: showError } = useToast();
   const navigate = useNavigate();
   const location = useLocation();
 
   const [isLoading, setIsLoading] = useState(false);
+  const [isGoogleLoading, setIsGoogleLoading] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
 
   const {
     register,
     handleSubmit,
-    setValue,
     formState: { errors },
   } = useForm<LoginFormData>({
     resolver: zodResolver(loginSchema),
-    defaultValues: {
-      email: 'citizen@egov.gov.in',
-      password: 'password123',
-    },
   });
 
   const onSubmit = async (data: LoginFormData) => {
     setIsLoading(true);
+    setFormError(null);
     try {
-      const isOk = await login(data.email);
-      if (isOk) {
-        success('Welcome back! Signed in securely.');
-        const from = (location.state as any)?.from?.pathname || (data.email.includes('admin') ? '/admin' : '/profile');
-        navigate(from, { replace: true });
+      const result = await login(data.email, data.password);
+      if (result.success && result.user) {
+        success('Signed in securely.');
+        const requestedFrom = (location.state as { from?: { pathname?: string } } | null)?.from?.pathname;
+        const destination =
+          requestedFrom || (result.user.role === 'admin' ? '/admin' : '/profile');
+        navigate(destination, { replace: true });
       } else {
-        error('Invalid login credentials. Please try again.');
+        const msg = result.error || 'Invalid login credentials.';
+        setFormError(msg);
+        showError(msg);
       }
-    } catch {
-      error('An error occurred during authentication.');
     } finally {
       setIsLoading(false);
     }
   };
 
-  const handleFillDemo = (type: 'citizen' | 'admin') => {
-    if (type === 'citizen') {
-      setValue('email', 'citizen@egov.gov.in');
-      setValue('password', 'citizen123');
-    } else {
-      setValue('email', 'admin@egov.gov.in');
-      setValue('password', 'admin123');
+  const handleGoogleSignIn = async () => {
+    setFormError(null);
+    setIsGoogleLoading(true);
+    try {
+      await signInWithGoogle();
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Unable to initiate Google OAuth sign-in.';
+      setFormError(msg);
+      showError(msg);
+      setIsGoogleLoading(false);
     }
   };
 
@@ -82,38 +86,62 @@ export const LoginPage: React.FC = () => {
           </p>
         </div>
 
-        {/* Demo Account Helpers */}
-        <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-navy-950/70 border border-slate-200 dark:border-navy-800 space-y-2">
-          <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-wider">
-            <Sparkles className="w-3.5 h-3.5 text-gold" />
-            <span>Instant Demo Logins</span>
-          </div>
-          <div className="grid grid-cols-2 gap-2">
-            <button
-              type="button"
-              onClick={() => handleFillDemo('citizen')}
-              className="py-1.5 px-2.5 rounded-xl bg-white dark:bg-navy-800 text-navy-900 dark:text-white border border-slate-200 dark:border-navy-700 text-xs font-semibold hover:border-teal flex items-center justify-center gap-1.5 transition-all"
-            >
-              <User className="w-3.5 h-3.5 text-teal" />
-              <span>{t('auth.demoCitizen')}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => handleFillDemo('admin')}
-              className="py-1.5 px-2.5 rounded-xl bg-white dark:bg-navy-800 text-navy-900 dark:text-white border border-slate-200 dark:border-navy-700 text-xs font-semibold hover:border-gold flex items-center justify-center gap-1.5 transition-all"
-            >
-              <Shield className="w-3.5 h-3.5 text-gold" />
-              <span>{t('auth.demoAdmin')}</span>
-            </button>
-          </div>
+        {/* Google OAuth Button */}
+        <div className="space-y-2">
+          <button
+            type="button"
+            onClick={handleGoogleSignIn}
+            disabled={isGoogleLoading || isLoading}
+            className="w-full py-2.5 px-4 rounded-xl bg-white dark:bg-navy-800 hover:bg-slate-50 dark:hover:bg-navy-700 text-navy-900 dark:text-white border border-slate-200 dark:border-navy-600 font-bold text-xs flex items-center justify-center gap-2.5 shadow-sm transition-all active:scale-95 disabled:opacity-50"
+          >
+            <svg className="w-4 h-4" viewBox="0 0 24 24" aria-hidden="true">
+              <path
+                fill="#4285F4"
+                d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+              />
+              <path
+                fill="#34A853"
+                d="M12 24c3.3 0 6.08-1.09 8.1-2.96l-3.88-3.05c-1.1.74-2.51 1.18-4.22 1.18-3.24 0-5.99-2.19-6.97-5.13H1.03v3.14C3.05 21.2 7.21 24 12 24Z"
+              />
+              <path
+                fill="#FBBC05"
+                d="M5.03 14.04A7.19 7.19 0 0 1 4.65 12c0-.71.13-1.4.38-2.04V6.82H1.03A12 12 0 0 0 0 12c0 1.94.46 3.77 1.03 5.18l4-3.14Z"
+              />
+              <path
+                fill="#EA4335"
+                d="M12 4.75c1.8 0 3.41.62 4.68 1.84l3.51-3.51C18.07 1.19 15.3 0 12 0 7.21 0 3.05 2.8 1.03 6.82l4 3.14C6.01 6.94 8.76 4.75 12 4.75Z"
+              />
+            </svg>
+            <span>{isGoogleLoading ? 'Redirecting to Google...' : 'Continue with Google'}</span>
+          </button>
+          {!isSupabaseEnabled && (
+            <p className="text-[11px] text-center text-slate-400">
+              Google OAuth requires `VITE_SUPABASE_URL` &amp; `VITE_SUPABASE_ANON_KEY`.
+            </p>
+          )}
         </div>
+
+        <div className="relative flex items-center">
+          <div className="flex-grow border-t border-slate-200 dark:border-navy-800" />
+          <span className="px-3 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+            Or sign in with email
+          </span>
+          <div className="flex-grow border-t border-slate-200 dark:border-navy-800" />
+        </div>
+
+        {formError && (
+          <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-300 dark:border-rose-800 text-rose-800 dark:text-rose-200 text-xs flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{formError}</span>
+          </div>
+        )}
 
         {/* Login Form */}
         <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
           <FormInput
             label={t('auth.email')}
             type="email"
-            placeholder="citizen@egov.gov.in"
+            placeholder="citizen@example.com"
             icon={<Mail className="w-4 h-4" />}
             error={errors.email?.message}
             {...register('email')}
@@ -128,15 +156,8 @@ export const LoginPage: React.FC = () => {
             {...register('password')}
           />
 
-          <div className="flex items-center justify-between text-xs">
-            <label className="flex items-center gap-2 text-slate-600 dark:text-slate-400 cursor-pointer">
-              <input type="checkbox" className="rounded border-slate-300 text-teal focus:ring-teal" defaultChecked />
-              <span>Remember me</span>
-            </label>
-            <Link
-              to="/forgot-password"
-              className="font-semibold text-teal hover:underline"
-            >
+          <div className="flex items-center justify-end text-xs">
+            <Link to="/forgot-password" className="font-semibold text-teal hover:underline">
               {t('auth.forgotPassword')}
             </Link>
           </div>

@@ -15,7 +15,7 @@ import {
   Layers,
   LayoutDashboard
 } from 'lucide-react';
-import { useAuth } from '../context/AuthContext';
+import { useAuth } from '../context/useAuth';
 import { useTheme } from '../context/ThemeContext';
 import LanguageSelector from './LanguageSelector';
 
@@ -26,10 +26,10 @@ export const Navbar: React.FC = () => {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const navigate = useNavigate();
 
-  const handleLogout = () => {
-    logout();
+  const handleLogout = async () => {
     setMobileMenuOpen(false);
-    navigate('/');
+    navigate('/', { replace: true });
+    await logout();
   };
 
   const navLinks = [

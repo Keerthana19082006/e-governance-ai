@@ -5,6 +5,9 @@ from app.schemas.auth import (
     LoginRequest,
     RegisterRequest,
     RefreshRequest,
+    LogoutRequest,
+    ForgotPasswordRequest,
+    SupabaseSyncRequest,
     UserResponse,
     AuthResponse,
 )
@@ -33,6 +36,8 @@ from app.schemas.chatbot import (
     SuggestedAction,
     ChatbotMessageRequest,
     ChatbotMessageResponse,
+    ChatMessageItem,
+    ChatConversationDetail,
 )
 from app.schemas.user import (
     UserProfileUpdate,
@@ -45,6 +50,8 @@ from app.schemas.admin import (
     CenterTypeStat,
     AdminStats,
     AuditLogResponse,
+    AdminUserRoleUpdate,
+    AdminUserStatusUpdate,
 )
 
 __all__ = [
@@ -54,6 +61,9 @@ __all__ = [
     "LoginRequest",
     "RegisterRequest",
     "RefreshRequest",
+    "LogoutRequest",
+    "ForgotPasswordRequest",
+    "SupabaseSyncRequest",
     "UserResponse",
     "AuthResponse",
     "ApplicationStepSchema",
@@ -74,6 +84,8 @@ __all__ = [
     "SuggestedAction",
     "ChatbotMessageRequest",
     "ChatbotMessageResponse",
+    "ChatMessageItem",
+    "ChatConversationDetail",
     "UserProfileUpdate",
     "SaveServiceRequest",
     "SavedServicesResponse",
@@ -82,4 +94,6 @@ __all__ = [
     "CenterTypeStat",
     "AdminStats",
     "AuditLogResponse",
+    "AdminUserRoleUpdate",
+    "AdminUserStatusUpdate",
 ]

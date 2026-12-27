@@ -1,6 +1,11 @@
 from app.db.base import Base
-from app.models.user import User, UserSavedService
-from app.models.service import GovernmentService, ApplicationStep, ServiceFAQ
+from app.models.user import User, UserSavedService, RefreshToken, RevokedAccessToken
+from app.models.service import (
+    GovernmentService,
+    ApplicationStep,
+    ServiceFAQ,
+    ServiceDocument,
+)
 from app.models.document import DocumentItem
 from app.models.center import ServiceCenter
 from app.models.chat import ChatConversation, ChatMessage
@@ -10,9 +15,12 @@ __all__ = [
     "Base",
     "User",
     "UserSavedService",
+    "RefreshToken",
+    "RevokedAccessToken",
     "GovernmentService",
     "ApplicationStep",
     "ServiceFAQ",
+    "ServiceDocument",
     "DocumentItem",
     "ServiceCenter",
     "ChatConversation",

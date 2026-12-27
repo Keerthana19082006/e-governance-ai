@@ -182,7 +182,7 @@ const MapActionsToolbar: React.FC<{
 
   return (
     <div className="absolute top-3 right-3 z-[1000] flex items-center gap-1.5 flex-wrap justify-end">
-      {centers.length > 0 && centers[0].distanceKm !== undefined && (
+      {centers.length > 0 && centers[0].distanceKm != null && (
         <button
           type="button"
           onClick={onSelectNearest}
@@ -246,7 +246,7 @@ export const MapView: React.FC<MapViewProps> = ({
     }
   }, []);
 
-  const nearestCenterId = centers.length > 0 && centers[0].distanceKm !== undefined ? centers[0].id : null;
+  const nearestCenterId = centers.length > 0 && centers[0].distanceKm != null ? centers[0].id : null;
 
   return (
     <div className="w-full h-full min-h-[460px] rounded-2xl overflow-hidden shadow-civic border border-slate-200 dark:border-navy-700 relative z-10 bg-slate-100 dark:bg-navy-950">
@@ -335,7 +335,7 @@ export const MapView: React.FC<MapViewProps> = ({
                     <span className="inline-block px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wider bg-teal-50 dark:bg-teal-900/40 text-teal-700 dark:text-teal-300 border border-teal-200 dark:border-teal-800">
                       {center.type.toUpperCase()}
                     </span>
-                    {center.distanceKm !== undefined && (
+                    {center.distanceKm != null && (
                       <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded-full ${
                         isNearest
                           ? 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'

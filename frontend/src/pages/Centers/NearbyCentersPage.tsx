@@ -14,10 +14,12 @@ import {
   MapPin,
   RefreshCw
 } from 'lucide-react';
+import { getApiErrorMessage } from '../../api/client';
 import MapView from '../../components/MapView';
 import LocationAutocomplete from '../../components/LocationAutocomplete';
 import LoadingSpinner from '../../components/LoadingSpinner';
 import EmptyState from '../../components/EmptyState';
+import ErrorState from '../../components/ErrorState';
 import centersService from '../../services/centersService';
 import locationService, { UserLocation } from '../../services/locationService';
 import { ServiceCenter, CenterType } from '../../types';
@@ -66,6 +68,7 @@ export const NearbyCentersPage: React.FC = () => {
   const [isLocating, setIsLocating] = useState(false);
   const [isInitialLoading, setIsInitialLoading] = useState(true);
   const [isSearching, setIsSearching] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   // Debounce search query
   useEffect(() => {
@@ -91,14 +94,26 @@ export const NearbyCentersPage: React.FC = () => {
     { id: 100, label: 'Within 100 km' },
   ];
 
-  // Auto-detect user location on mount (GPS or IP geolocation)
+  // Auto-detect user location on mount (GPS or public IP geolocation)
   const handleDetectLocation = useCallback(async () => {
     setIsLocating(true);
     try {
       const loc = await locationService.detectLocation();
-      setActiveLocation(loc);
-      localStorage.setItem('egov_selected_location', JSON.stringify(loc));
-      info(`Location detected: ${loc.label}! Nearest centers updated.`);
+      if (loc) {
+        setActiveLocation(loc);
+        localStorage.setItem('egov_selected_location', JSON.stringify(loc));
+        info(`Location detected: ${loc.label}. Nearest centers updated.`);
+      } else {
+        setActiveLocation({
+          label: 'Chennai, Tamil Nadu (Default)',
+          lat: 13.0827,
+          lng: 80.2707,
+          city: 'Chennai',
+          state: 'Tamil Nadu',
+          isGps: false,
+        });
+        info('Auto-location unavailable. Type your locality or select a preset town.');
+      }
     } catch {
       error('Could not detect location. Please type your locality or select a town.');
     } finally {
@@ -129,6 +144,7 @@ export const NearbyCentersPage: React.FC = () => {
     } else {
       setIsSearching(true);
     }
+    setLoadError(null);
 
     try {
       const radiusKm = typeof selectedRadius === 'number' ? selectedRadius : undefined;
@@ -145,12 +161,14 @@ export const NearbyCentersPage: React.FC = () => {
           if (prev && data.some((c) => c.id === prev.id)) {
             return prev;
           }
-          // Highlight the nearest center
           return data[0];
         });
       } else {
         setSelectedCenter(null);
       }
+    } catch (err) {
+      setLoadError(getApiErrorMessage(err, 'Unable to load nearby service centers.'));
+      setCenters([]);
     } finally {
       setIsInitialLoading(false);
       setIsSearching(false);
@@ -301,6 +319,12 @@ export const NearbyCentersPage: React.FC = () => {
       {/* Main Split Layout: Center List on left, Interactive Map on right */}
       {isInitialLoading ? (
         <LoadingSpinner message="Calculating nearest verified government service centers to your location..." />
+      ) : loadError ? (
+        <ErrorState
+          title="Could Not Load Service Centers"
+          message={loadError}
+          onRetry={() => fetchCenters(true)}
+        />
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 min-h-[600px] items-start">
           {/* Left: Scrollable List of Centers */}
@@ -333,7 +357,7 @@ export const NearbyCentersPage: React.FC = () => {
             ) : (
               centers.map((center, index) => {
                 const isSelected = selectedCenter?.id === center.id;
-                const isNearest = index === 0 && center.distanceKm !== undefined;
+                const isNearest = index === 0 && center.distanceKm != null;
 
                 return (
                   <div
@@ -361,7 +385,7 @@ export const NearbyCentersPage: React.FC = () => {
                         )}
                       </div>
 
-                      {center.distanceKm !== undefined && (
+                      {center.distanceKm != null && (
                         <span
                           className={`text-xs font-black px-2.5 py-0.5 rounded-full border shadow-sm ${
                             isNearest

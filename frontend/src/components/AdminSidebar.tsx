@@ -1,25 +1,34 @@
 import React from 'react';
-import { NavLink, Link } from 'react-router-dom';
+import { NavLink, Link, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard,
   Layers,
   MapPin,
   FileCheck2,
   Users,
+  ScrollText,
   ShieldCheck,
   ArrowLeft,
   LogOut
 } from 'lucide-react';
-import { useAuth } from '../context/AuthContext';
+import { useAuth } from '../context/useAuth';
 
 export const AdminSidebar: React.FC = () => {
   const { user, logout } = useAuth();
+  const navigate = useNavigate();
+
+  const handleLogout = async () => {
+    navigate('/', { replace: true });
+    await logout();
+  };
 
   const links = [
     { to: '/admin', label: 'Overview & Metrics', icon: LayoutDashboard, end: true },
     { to: '/admin/services', label: 'Services Catalog', icon: Layers },
+    { to: '/admin/documents', label: 'Document Rules', icon: FileCheck2 },
     { to: '/admin/centers', label: 'Service Centers', icon: MapPin },
     { to: '/admin/users', label: 'Citizens & Admins', icon: Users },
+    { to: '/admin/logs', label: 'Audit Logs', icon: ScrollText },
   ];
 
   return (
@@ -89,7 +98,7 @@ export const AdminSidebar: React.FC = () => {
         </div>
 
         <button
-          onClick={logout}
+          onClick={handleLogout}
           className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-bold text-rose-400 hover:text-rose-300 hover:bg-rose-950/40 rounded-xl transition-all"
         >
           <LogOut className="w-4 h-4" />

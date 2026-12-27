@@ -1,21 +1,25 @@
-import React, { useState, useEffect } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import confetti from 'canvas-confetti';
 import {
   CheckSquare,
   Square,
   Printer,
-  FileCheck2,
   ShieldCheck,
   Search,
   Upload,
   AlertCircle,
   Sparkles,
   Info,
-  ChevronDown
+  ChevronDown,
 } from 'lucide-react';
-import { MOCK_SERVICES, MOCK_DOCUMENTS } from '../api/mockData';
-import { DocumentItem } from '../types';
+import { getApiErrorMessage } from '../api/client';
+import documentsService from '../services/documentsService';
+import servicesService from '../services/servicesService';
+import { DocumentItem, GovernmentService } from '../types';
+import LoadingSpinner from './LoadingSpinner';
+import ErrorState from './ErrorState';
+import EmptyState from './EmptyState';
 
 interface DocumentChecklistProps {
   initialServiceId?: string;
@@ -25,54 +29,83 @@ export const DocumentChecklist: React.FC<DocumentChecklistProps> = ({
   initialServiceId = 'pan-card',
 }) => {
   const { t } = useTranslation();
+  const [services, setServices] = useState<GovernmentService[]>([]);
   const [selectedServiceId, setSelectedServiceId] = useState(initialServiceId);
+  const [docs, setDocs] = useState<DocumentItem[]>([]);
   const [checkedDocIds, setCheckedDocIds] = useState<Record<string, boolean>>({});
   const [docSearch, setDocSearch] = useState('');
   const [uploadedFiles, setUploadedFiles] = useState<Record<string, string>>({});
 
-  const currentService = MOCK_SERVICES.find((s) => s.id === selectedServiceId) || MOCK_SERVICES[0];
+  const [isLoadingServices, setIsLoadingServices] = useState(true);
+  const [isLoadingDocs, setIsLoadingDocs] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
-  // Retrieve relevant documents based on service title
-  const serviceDocs: DocumentItem[] = MOCK_DOCUMENTS.filter((doc) =>
-    doc.services.some(
-      (s) =>
-        currentService.title.toLowerCase().includes(s.toLowerCase()) ||
-        s.toLowerCase().includes(currentService.title.toLowerCase())
-    )
-  );
+  const loadServices = useCallback(async () => {
+    setIsLoadingServices(true);
+    setLoadError(null);
+    try {
+      const list = await servicesService.getAllServices({ limit: 100 });
+      setServices(list);
+      if (list.length > 0 && !list.some((s) => s.id === selectedServiceId)) {
+        setSelectedServiceId(list[0].id);
+      }
+    } catch (err) {
+      setLoadError(getApiErrorMessage(err, 'Unable to load government services catalog.'));
+    } finally {
+      setIsLoadingServices(false);
+    }
+  }, [selectedServiceId]);
 
-  // If no direct matches, fallback to standard identity documents
-  const displayDocs = serviceDocs.length > 0 ? serviceDocs : MOCK_DOCUMENTS.slice(0, 4);
+  useEffect(() => {
+    loadServices();
+  }, [loadServices]);
 
-  const filteredDocs = displayDocs.filter(
+  const loadDocsForSelectedService = useCallback(async (serviceId: string) => {
+    if (!serviceId) return;
+    setIsLoadingDocs(true);
+    setLoadError(null);
+    try {
+      const result = await documentsService.getDocumentsForService(serviceId);
+      setDocs(result);
+    } catch (err) {
+      setLoadError(getApiErrorMessage(err, 'Unable to load required documents from server.'));
+      setDocs([]);
+    } finally {
+      setIsLoadingDocs(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (selectedServiceId) {
+      loadDocsForSelectedService(selectedServiceId);
+    }
+  }, [selectedServiceId, loadDocsForSelectedService]);
+
+  useEffect(() => {
+    try {
+      const savedChecks = localStorage.getItem(`egov_checklist_${selectedServiceId}`);
+      setCheckedDocIds(savedChecks ? JSON.parse(savedChecks) : {});
+    } catch {
+      setCheckedDocIds({});
+    }
+  }, [selectedServiceId]);
+
+  const currentService = services.find((s) => s.id === selectedServiceId) || services[0];
+
+  const filteredDocs = docs.filter(
     (doc) =>
       doc.name.toLowerCase().includes(docSearch.toLowerCase()) ||
       doc.description.toLowerCase().includes(docSearch.toLowerCase()) ||
       doc.acceptableProofs.some((p) => p.toLowerCase().includes(docSearch.toLowerCase()))
   );
 
-  // Reset or load checked state when service changes
-  useEffect(() => {
-    try {
-      const savedChecks = localStorage.getItem(`egov_checklist_${selectedServiceId}`);
-      if (savedChecks) {
-        setCheckedDocIds(JSON.parse(savedChecks));
-      } else {
-        setCheckedDocIds({});
-      }
-    } catch {
-      setCheckedDocIds({});
-    }
-  }, [selectedServiceId]);
-
   const toggleCheck = (id: string) => {
     const updated = { ...checkedDocIds, [id]: !checkedDocIds[id] };
     setCheckedDocIds(updated);
     localStorage.setItem(`egov_checklist_${selectedServiceId}`, JSON.stringify(updated));
 
-    // Check if all are now checked
-    const totalCount = displayDocs.length;
-    const checkedCount = displayDocs.filter((d) => updated[d.id]).length;
+    const totalCount = docs.length;
+    const checkedCount = docs.filter((d) => updated[d.id]).length;
     if (checkedCount === totalCount && totalCount > 0) {
       confetti({
         particleCount: 80,
@@ -93,12 +126,25 @@ export const DocumentChecklist: React.FC<DocumentChecklistProps> = ({
     }
   };
 
-  const handlePrint = () => {
-    window.print();
-  };
+  if (isLoadingServices) {
+    return <LoadingSpinner message="Loading verified government services and document rules..." />;
+  }
 
-  const completedCount = displayDocs.filter((d) => checkedDocIds[d.id]).length;
-  const progressPercent = displayDocs.length > 0 ? Math.round((completedCount / displayDocs.length) * 100) : 0;
+  if (loadError && services.length === 0) {
+    return <ErrorState title="Backend Unavailable" message={loadError} onRetry={loadServices} />;
+  }
+
+  if (services.length === 0) {
+    return (
+      <EmptyState
+        title="No Government Services Found"
+        message="No active services are currently available in the database."
+      />
+    );
+  }
+
+  const completedCount = docs.filter((d) => checkedDocIds[d.id]).length;
+  const progressPercent = docs.length > 0 ? Math.round((completedCount / docs.length) * 100) : 0;
 
   return (
     <div className="space-y-6">
@@ -114,7 +160,7 @@ export const DocumentChecklist: React.FC<DocumentChecklistProps> = ({
               onChange={(e) => setSelectedServiceId(e.target.value)}
               className="w-full appearance-none py-2.5 pl-4 pr-10 rounded-xl bg-slate-50 dark:bg-navy-800 border border-slate-200 dark:border-navy-700 font-bold text-sm text-navy-900 dark:text-white outline-none focus:ring-2 focus:ring-teal"
             >
-              {MOCK_SERVICES.map((srv) => (
+              {services.map((srv) => (
                 <option key={srv.id} value={srv.id}>
                   {srv.title}
                 </option>
@@ -125,7 +171,7 @@ export const DocumentChecklist: React.FC<DocumentChecklistProps> = ({
         </div>
 
         <button
-          onClick={handlePrint}
+          onClick={() => window.print()}
           className="inline-flex items-center justify-center gap-2 px-5 py-2.5 bg-navy-900 hover:bg-navy-800 dark:bg-teal dark:hover:bg-teal-600 text-white rounded-xl text-xs font-bold transition-all shadow-sm active:scale-95"
         >
           <Printer className="w-4 h-4" />
@@ -142,7 +188,7 @@ export const DocumentChecklist: React.FC<DocumentChecklistProps> = ({
               <span>{t('documents.progress')}</span>
             </div>
             <h3 className="text-lg font-extrabold text-navy-900 dark:text-white">
-              {currentService.title} Checklist
+              {currentService?.title} Checklist
             </h3>
           </div>
           <div className="flex items-center gap-3">
@@ -150,13 +196,11 @@ export const DocumentChecklist: React.FC<DocumentChecklistProps> = ({
               {progressPercent}%
             </span>
             <div className="text-right text-xs text-slate-500 dark:text-slate-400">
-              <strong className="text-teal font-bold">{completedCount}</strong> of{' '}
-              {displayDocs.length} Ready
+              <strong className="text-teal font-bold">{completedCount}</strong> of {docs.length} Ready
             </div>
           </div>
         </div>
 
-        {/* Progress Bar */}
         <div className="w-full h-3 bg-slate-200 dark:bg-navy-800 rounded-full overflow-hidden p-0.5">
           <div
             className="h-full bg-gradient-to-r from-teal to-emerald-400 rounded-full transition-all duration-500"
@@ -164,11 +208,11 @@ export const DocumentChecklist: React.FC<DocumentChecklistProps> = ({
           />
         </div>
 
-        {progressPercent === 100 && (
+        {progressPercent === 100 && docs.length > 0 && (
           <div className="mt-4 p-3 rounded-xl bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-800 text-emerald-800 dark:text-emerald-200 text-xs font-semibold flex items-center gap-2 animate-in fade-in">
             <CheckSquare className="w-4 h-4 text-emerald-600 shrink-0" />
             <span>
-              Outstanding! You have prepared all required documents for {currentService.title}.
+              Outstanding! You have prepared all required documents for {currentService?.title}.
             </span>
           </div>
         )}
@@ -194,94 +238,116 @@ export const DocumentChecklist: React.FC<DocumentChecklistProps> = ({
       </div>
 
       {/* Checklist Items */}
-      <div className="space-y-3 print-area">
-        {filteredDocs.map((doc) => {
-          const isChecked = !!checkedDocIds[doc.id];
-          const hasUploaded = !!uploadedFiles[doc.id];
+      {isLoadingDocs ? (
+        <LoadingSpinner message="Fetching relational document requirements..." />
+      ) : loadError ? (
+        <ErrorState
+          title="Could Not Load Documents"
+          message={loadError}
+          onRetry={() => loadDocsForSelectedService(selectedServiceId)}
+        />
+      ) : filteredDocs.length === 0 ? (
+        <EmptyState
+          title="No Matching Documents"
+          message={
+            docs.length === 0
+              ? 'No structured document items are linked to this service yet.'
+              : 'No document rules match your search filter.'
+          }
+          actionLabel={docSearch ? 'Clear Search' : undefined}
+          onAction={docSearch ? () => setDocSearch('') : undefined}
+        />
+      ) : (
+        <div className="space-y-3 print-area">
+          {filteredDocs.map((doc) => {
+            const isChecked = !!checkedDocIds[doc.id];
+            const hasUploaded = !!uploadedFiles[doc.id];
 
-          return (
-            <div
-              key={doc.id}
-              className={`p-4 sm:p-5 rounded-2xl border transition-all duration-200 ${
-                isChecked
-                  ? 'bg-emerald-50/50 dark:bg-emerald-950/20 border-emerald-300 dark:border-emerald-800'
-                  : 'bg-white dark:bg-navy-900 border-slate-200 dark:border-navy-700/80 hover:border-slate-300'
-              }`}
-            >
-              <div className="flex items-start gap-3.5">
-                <button
-                  onClick={() => toggleCheck(doc.id)}
-                  className="mt-0.5 shrink-0 focus:outline-none focus:ring-2 focus:ring-teal rounded"
-                  aria-label={isChecked ? 'Mark unready' : 'Mark ready'}
-                >
-                  {isChecked ? (
-                    <CheckSquare className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
-                  ) : (
-                    <Square className="w-5 h-5 text-slate-400 hover:text-slate-600" />
-                  )}
-                </button>
-
-                <div className="flex-1 min-w-0">
-                  <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
-                    <h4
-                      className={`text-sm font-bold ${
-                        isChecked
-                          ? 'line-through text-slate-500 dark:text-slate-400'
-                          : 'text-navy-900 dark:text-white'
-                      }`}
-                    >
-                      {doc.name}
-                    </h4>
-                    <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-slate-100 dark:bg-navy-800 text-slate-600 dark:text-slate-300">
-                      {doc.category}
-                    </span>
-                  </div>
-
-                  <p className="text-xs text-slate-600 dark:text-slate-400 mb-2 leading-relaxed">
-                    {doc.description}
-                  </p>
-
-                  <div className="space-y-1 mb-3">
-                    <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
-                      Acceptable Proofs:
-                    </span>
-                    <ul className="list-disc list-inside text-xs text-slate-700 dark:text-slate-300 space-y-0.5">
-                      {doc.acceptableProofs.map((proof, i) => (
-                        <li key={i}>{proof}</li>
-                      ))}
-                    </ul>
-                  </div>
-
-                  {doc.instructions && (
-                    <div className="flex items-center gap-1.5 text-[11px] text-teal-700 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/40 p-2 rounded-lg">
-                      <Info className="w-3.5 h-3.5 shrink-0" />
-                      <span>{doc.instructions}</span>
-                    </div>
-                  )}
-
-                  {/* Optional Local Preparation File Drop */}
-                  <div className="mt-3 pt-3 border-t border-slate-100 dark:border-navy-800 flex items-center justify-between no-print">
-                    <label className="cursor-pointer inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-500 hover:text-teal transition-colors">
-                      <Upload className="w-3.5 h-3.5" />
-                      <span>
-                        {hasUploaded ? `Attached: ${uploadedFiles[doc.id]}` : 'Attach personal copy for self-check (local only)'}
-                      </span>
-                      <input
-                        type="file"
-                        onChange={(e) => handleFileUpload(doc.id, e)}
-                        className="hidden"
-                      />
-                    </label>
-                    {hasUploaded && (
-                      <span className="text-[10px] font-bold text-emerald-600">Saved Locally</span>
+            return (
+              <div
+                key={doc.id}
+                className={`p-4 sm:p-5 rounded-2xl border transition-all duration-200 ${
+                  isChecked
+                    ? 'bg-emerald-50/50 dark:bg-emerald-950/20 border-emerald-300 dark:border-emerald-800'
+                    : 'bg-white dark:bg-navy-900 border-slate-200 dark:border-navy-700/80 hover:border-slate-300'
+                }`}
+              >
+                <div className="flex items-start gap-3.5">
+                  <button
+                    onClick={() => toggleCheck(doc.id)}
+                    className="mt-0.5 shrink-0 focus:outline-none focus:ring-2 focus:ring-teal rounded"
+                    aria-label={isChecked ? 'Mark unready' : 'Mark ready'}
+                  >
+                    {isChecked ? (
+                      <CheckSquare className="w-5 h-5 text-emerald-600 dark:text-emerald-400" />
+                    ) : (
+                      <Square className="w-5 h-5 text-slate-400 hover:text-slate-600" />
                     )}
+                  </button>
+
+                  <div className="flex-1 min-w-0">
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                      <h4
+                        className={`text-sm font-bold ${
+                          isChecked
+                            ? 'line-through text-slate-500 dark:text-slate-400'
+                            : 'text-navy-900 dark:text-white'
+                        }`}
+                      >
+                        {doc.name}
+                      </h4>
+                      <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-slate-100 dark:bg-navy-800 text-slate-600 dark:text-slate-300">
+                        {doc.category}
+                      </span>
+                    </div>
+
+                    <p className="text-xs text-slate-600 dark:text-slate-400 mb-2 leading-relaxed">
+                      {doc.description}
+                    </p>
+
+                    <div className="space-y-1 mb-3">
+                      <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                        Acceptable Proofs:
+                      </span>
+                      <ul className="list-disc list-inside text-xs text-slate-700 dark:text-slate-300 space-y-0.5">
+                        {doc.acceptableProofs.map((proof, i) => (
+                          <li key={i}>{proof}</li>
+                        ))}
+                      </ul>
+                    </div>
+
+                    {doc.instructions && (
+                      <div className="flex items-center gap-1.5 text-[11px] text-teal-700 dark:text-teal-300 bg-teal-50 dark:bg-teal-950/40 p-2 rounded-lg">
+                        <Info className="w-3.5 h-3.5 shrink-0" />
+                        <span>{doc.instructions}</span>
+                      </div>
+                    )}
+
+                    <div className="mt-3 pt-3 border-t border-slate-100 dark:border-navy-800 flex items-center justify-between no-print">
+                      <label className="cursor-pointer inline-flex items-center gap-1.5 text-[11px] font-semibold text-slate-500 hover:text-teal transition-colors">
+                        <Upload className="w-3.5 h-3.5" />
+                        <span>
+                          {hasUploaded
+                            ? `Attached: ${uploadedFiles[doc.id]}`
+                            : 'Attach personal copy for self-check (local only)'}
+                        </span>
+                        <input
+                          type="file"
+                          onChange={(e) => handleFileUpload(doc.id, e)}
+                          className="hidden"
+                        />
+                      </label>
+                      {hasUploaded && (
+                        <span className="text-[10px] font-bold text-emerald-600">Saved Locally</span>
+                      )}
+                    </div>
                   </div>
                 </div>
               </div>
-            </div>
-          );
-        })}
-      </div>
+            );
+          })}
+        </div>
+      )}
 
       {/* Official Government Disclaimer Box */}
       <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200 text-xs flex items-start gap-2.5">

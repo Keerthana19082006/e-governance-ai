@@ -18,6 +18,7 @@ class DocumentService:
         self.audit_repo = AuditRepository(db)
 
     def _to_response(self, d: DocumentItem) -> DocumentResponse:
+        linked_ids = [link.service_id for link in (d.service_links or [])]
         return DocumentResponse(
             id=d.id,
             name=d.name,
@@ -26,6 +27,7 @@ class DocumentService:
             acceptable_proofs=d.acceptable_proofs or [],
             instructions=d.instructions,
             services=d.services or [],
+            service_ids=linked_ids,
             is_active=d.is_active,
             created_at=d.created_at,
             updated_at=d.updated_at,
@@ -58,10 +60,11 @@ class DocumentService:
         return self._to_response(doc)
 
     async def get_documents_for_service(self, service_id_or_title: str) -> List[DocumentResponse]:
-        # First check if this is a service id
         service = await self.service_repo.get_by_id(service_id_or_title)
-        query_key = service.title if service else service_id_or_title
-        docs = await self.repo.get_for_service(query_key)
+        if service:
+            docs = await self.repo.get_for_service(service.id, service.title)
+        else:
+            docs = await self.repo.get_for_service(service_id_or_title, service_id_or_title)
         return [self._to_response(d) for d in docs]
 
     async def create_document(
@@ -75,10 +78,11 @@ class DocumentService:
         if existing:
             doc_id = f"{doc_id}-{uuid.uuid4().hex[:4]}"
 
-        doc_dict = data.model_dump(exclude={"id"})
+        doc_dict = data.model_dump(exclude={"id", "service_ids"})
         doc_dict["id"] = doc_id
+        doc_dict["category"] = doc_dict["category"].lower().strip()
 
-        created = await self.repo.create_document(doc_dict)
+        created = await self.repo.create_document(doc_dict, service_ids=data.service_ids)
 
         await self.audit_repo.log_action(
             admin_id=admin_user.id,
@@ -89,7 +93,7 @@ class DocumentService:
             details={"name": data.name, "category": data.category},
             ip_address=ip_address,
         )
-
+        await self.db.commit()
         return self._to_response(created)
 
     async def update_document(
@@ -106,8 +110,13 @@ class DocumentService:
                 detail=f"Document with ID '{doc_id}' not found.",
             )
 
-        update_dict = data.model_dump(exclude_unset=True)
-        updated = await self.repo.update_document(doc, update_dict)
+        update_dict = data.model_dump(exclude_unset=True, exclude={"service_ids"})
+        if "category" in update_dict and update_dict["category"]:
+            update_dict["category"] = update_dict["category"].lower().strip()
+
+        updated = await self.repo.update_document(
+            doc, update_dict, service_ids=data.service_ids
+        )
 
         await self.audit_repo.log_action(
             admin_id=admin_user.id,
@@ -118,7 +127,7 @@ class DocumentService:
             details={"updated_fields": list(update_dict.keys())},
             ip_address=ip_address,
         )
-
+        await self.db.commit()
         return self._to_response(updated)
 
     async def delete_document(
@@ -134,7 +143,8 @@ class DocumentService:
                 detail=f"Document with ID '{doc_id}' not found.",
             )
 
-        success = await self.repo.delete_document(doc_id)
+        deleted_name = doc.name
+        success = await self.repo.delete_document(doc)
 
         await self.audit_repo.log_action(
             admin_id=admin_user.id,
@@ -142,8 +152,8 @@ class DocumentService:
             action="DELETE",
             entity_type="DOCUMENT",
             entity_id=doc_id,
-            details={"deleted_name": doc.name},
+            details={"deleted_name": deleted_name},
             ip_address=ip_address,
         )
-
+        await self.db.commit()
         return success

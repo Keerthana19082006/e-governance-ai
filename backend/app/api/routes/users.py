@@ -39,13 +39,14 @@ async def update_current_user_profile(
     if data.name:
         update_data["name"] = data.name.strip()
     if data.phone is not None:
-        update_data["phone"] = data.phone.strip()
+        update_data["phone"] = data.phone.strip() or None
     if data.state is not None:
-        update_data["state"] = data.state.strip()
+        update_data["state"] = data.state.strip() or None
     if data.password:
         update_data["hashed_password"] = get_password_hash(data.password)
 
     updated_user = await user_repo.update_user(current_user, update_data)
+    await db.commit()
     auth_service = AuthService(db)
     return await auth_service.get_user_profile(updated_user)
 
@@ -75,7 +76,13 @@ async def add_saved_service(
     db: AsyncSession = Depends(get_db),
 ):
     user_repo = UserRepository(db)
+    if not await user_repo.service_exists(service_id):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Government service '{service_id}' does not exist.",
+        )
     await user_repo.add_saved_service(current_user.id, service_id)
+    await db.commit()
     ids = await user_repo.get_saved_service_ids(current_user.id)
     return SavedServicesResponse(saved_service_ids=ids)
 
@@ -92,5 +99,6 @@ async def remove_saved_service(
 ):
     user_repo = UserRepository(db)
     await user_repo.remove_saved_service(current_user.id, service_id)
+    await db.commit()
     ids = await user_repo.get_saved_service_ids(current_user.id)
     return SavedServicesResponse(saved_service_ids=ids)

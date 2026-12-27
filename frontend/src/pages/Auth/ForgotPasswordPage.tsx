@@ -1,19 +1,43 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Mail, ArrowLeft, CheckCircle2, ShieldCheck } from 'lucide-react';
+import { Mail, ArrowLeft, CheckCircle2, ShieldCheck, AlertCircle } from 'lucide-react';
+import apiClient, { getApiErrorMessage } from '../../api/client';
+import { supabase } from '../../lib/supabase';
 import FormInput from '../../components/FormInput';
 import { useToast } from '../../context/ToastContext';
 
 export const ForgotPasswordPage: React.FC = () => {
-  const { success } = useToast();
+  const { success, error: showError } = useToast();
   const [email, setEmail] = useState('');
   const [isSubmitted, setIsSubmitted] = useState(false);
+  const [isLoading, setIsLoading] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (email) {
+    if (!email.trim()) return;
+
+    setIsLoading(true);
+    setErrorMessage(null);
+    try {
+      if (supabase) {
+        const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+          redirectTo: `${window.location.origin}/auth/callback`,
+        });
+        if (error) {
+          throw new Error(error.message);
+        }
+      } else {
+        await apiClient.post('/auth/forgot-password', { email: email.trim() });
+      }
       setIsSubmitted(true);
-      success('Verification email sent! Check your inbox.');
+      success('Password recovery request processed.');
+    } catch (err) {
+      const msg = getApiErrorMessage(err, 'Unable to send password recovery email.');
+      setErrorMessage(msg);
+      showError(msg);
+    } finally {
+      setIsLoading(false);
     }
   };
 
@@ -32,19 +56,23 @@ export const ForgotPasswordPage: React.FC = () => {
           </p>
         </div>
 
+        {errorMessage && (
+          <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/50 border border-rose-300 dark:border-rose-800 text-rose-800 dark:text-rose-200 text-xs flex items-start gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>{errorMessage}</span>
+          </div>
+        )}
+
         {isSubmitted ? (
           <div className="p-6 rounded-2xl bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-800 text-center space-y-3">
             <CheckCircle2 className="w-10 h-10 text-emerald-500 mx-auto" />
             <h3 className="text-sm font-bold text-emerald-900 dark:text-emerald-200">
-              Reset Link Sent
+              Recovery Email Requested
             </h3>
             <p className="text-xs text-emerald-800 dark:text-emerald-300 leading-relaxed">
-              We have dispatched instructions to <strong>{email}</strong>. Please check your inbox and spam folders.
+              If an account exists for <strong>{email}</strong>, password reset instructions have been sent.
             </p>
-            <Link
-              to="/login"
-              className="inline-block mt-2 text-xs font-bold text-teal hover:underline"
-            >
+            <Link to="/login" className="inline-block mt-2 text-xs font-bold text-teal hover:underline">
               Return to Login
             </Link>
           </div>
@@ -62,9 +90,10 @@ export const ForgotPasswordPage: React.FC = () => {
 
             <button
               type="submit"
-              className="w-full py-3 px-4 bg-teal hover:bg-teal-600 text-white font-bold text-sm rounded-xl shadow-teal-glow transition-all active:scale-95"
+              disabled={isLoading}
+              className="w-full py-3 px-4 bg-teal hover:bg-teal-600 text-white font-bold text-sm rounded-xl shadow-teal-glow transition-all active:scale-95 disabled:opacity-50"
             >
-              Send Reset Link
+              {isLoading ? 'Sending...' : 'Send Reset Link'}
             </button>
           </form>
         )}

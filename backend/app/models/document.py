@@ -1,8 +1,11 @@
 from datetime import datetime, timezone
-from typing import List
-from sqlalchemy import Boolean, DateTime, String, Text, JSON
-from sqlalchemy.orm import Mapped, mapped_column
+from typing import TYPE_CHECKING, List
+from sqlalchemy import Boolean, DateTime, JSON, String, Text
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.base import Base
+
+if TYPE_CHECKING:
+    from app.models.service import ServiceDocument
 
 
 def get_utc_now() -> datetime:
@@ -20,5 +23,16 @@ class DocumentItem(Base):
     instructions: Mapped[str] = mapped_column(Text, nullable=False)
     services: Mapped[List[str]] = mapped_column(JSON, default=list, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=get_utc_now, nullable=False)
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=get_utc_now, onupdate=get_utc_now, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=get_utc_now, nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=get_utc_now, onupdate=get_utc_now, nullable=False
+    )
+
+    service_links: Mapped[List["ServiceDocument"]] = relationship(
+        "ServiceDocument",
+        back_populates="document",
+        cascade="all, delete-orphan",
+        lazy="selectin",
+    )

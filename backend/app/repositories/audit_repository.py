@@ -29,11 +29,21 @@ class AuditRepository(BaseRepository[AdminAuditLog]):
             ip_address=ip_address,
         )
         self.db.add(log_entry)
-        await self.db.commit()
-        await self.db.refresh(log_entry)
+        await self.db.flush()
         return log_entry
 
-    async def get_recent_logs(self, limit: int = 50) -> List[AdminAuditLog]:
-        stmt = select(AdminAuditLog).order_by(AdminAuditLog.created_at.desc()).limit(limit)
+    async def get_recent_logs(
+        self,
+        limit: int = 50,
+        skip: int = 0,
+        action: Optional[str] = None,
+        entity_type: Optional[str] = None,
+    ) -> List[AdminAuditLog]:
+        stmt = select(AdminAuditLog)
+        if action:
+            stmt = stmt.where(AdminAuditLog.action == action.upper().strip())
+        if entity_type:
+            stmt = stmt.where(AdminAuditLog.entity_type == entity_type.upper().strip())
+        stmt = stmt.order_by(AdminAuditLog.created_at.desc()).offset(skip).limit(limit)
         result = await self.db.execute(stmt)
         return list(result.scalars().all())

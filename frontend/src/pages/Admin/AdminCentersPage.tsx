@@ -1,20 +1,25 @@
-import React, { useState, useEffect } from 'react';
-import { MapPin, Plus, Search, Trash2, Phone, Clock } from 'lucide-react';
-import { ServiceCenter, CenterType } from '../../types';
+import React, { useEffect, useState } from 'react';
+import { Plus, Search, Trash2, Edit2 } from 'lucide-react';
+import { getApiErrorMessage } from '../../api/client';
 import centersService from '../../services/centersService';
+import { CenterType, ServiceCenter } from '../../types';
 import LoadingSpinner from '../../components/LoadingSpinner';
+import ErrorState from '../../components/ErrorState';
+import EmptyState from '../../components/EmptyState';
 import Modal from '../../components/Modal';
 import FormInput from '../../components/FormInput';
 import { useToast } from '../../context/ToastContext';
 
 export const AdminCentersPage: React.FC = () => {
-  const { success, error } = useToast();
+  const { success, error: showError } = useToast();
   const [centers, setCenters] = useState<ServiceCenter[]>([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
 
-  // New center form state
   const [name, setName] = useState('');
   const [type, setType] = useState<CenterType>('csc');
   const [address, setAddress] = useState('');
@@ -28,9 +33,12 @@ export const AdminCentersPage: React.FC = () => {
 
   const fetchCenters = async () => {
     setIsLoading(true);
+    setLoadError(null);
     try {
       const data = await centersService.getAllCenters();
       setCenters(data);
+    } catch (err) {
+      setLoadError(getApiErrorMessage(err, 'Unable to load service centers.'));
     } finally {
       setIsLoading(false);
     }
@@ -40,44 +48,100 @@ export const AdminCentersPage: React.FC = () => {
     fetchCenters();
   }, []);
 
-  const handleAddCenter = async (e: React.FormEvent) => {
+  const openCreateModal = () => {
+    setEditingId(null);
+    setName('');
+    setType('csc');
+    setAddress('');
+    setCity('');
+    setState('Tamil Nadu');
+    setPincode('');
+    setPhone('');
+    setOpeningHours('09:30 AM - 05:30 PM');
+    setLat('13.0827');
+    setLng('80.2707');
+    setIsModalOpen(true);
+  };
+
+  const openEditModal = (center: ServiceCenter) => {
+    setEditingId(center.id);
+    setName(center.name);
+    setType(center.type);
+    setAddress(center.address);
+    setCity(center.city);
+    setState(center.state);
+    setPincode(center.pincode);
+    setPhone(center.phone);
+    setOpeningHours(center.openingHours);
+    setLat(String(center.lat));
+    setLng(String(center.lng));
+    setIsModalOpen(true);
+  };
+
+  const handleSaveCenter = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!name.trim() || !address.trim() || !city.trim()) {
-      error('Please fill in center name, address, and city');
+      showError('Please fill in center name, address, and city.');
+      return;
+    }
+    const parsedLat = parseFloat(lat);
+    const parsedLng = parseFloat(lng);
+    if (Number.isNaN(parsedLat) || Number.isNaN(parsedLng)) {
+      showError('Valid numeric latitude and longitude coordinates are required.');
       return;
     }
 
-    const created = await centersService.addCenter({
-      name,
-      type,
-      address,
-      city,
-      state,
-      pincode: pincode || '600001',
-      lat: parseFloat(lat) || 13.0827,
-      lng: parseFloat(lng) || 80.2707,
-      phone: phone || '+91 44 2400 0000',
-      openingHours,
-      workingDays: 'Monday to Friday',
-      servicesOffered: ['Aadhaar Enrolment', 'Certificate Issuance', 'Bill Payments'],
-    });
-
-    setCenters((prev) => [created, ...prev]);
-    setIsModalOpen(false);
-    success(`Center "${name}" registered successfully!`);
-
-    // Reset
-    setName('');
-    setAddress('');
-    setCity('');
-    setPincode('');
-    setPhone('');
+    setIsSaving(true);
+    try {
+      if (editingId) {
+        const updated = await centersService.updateCenter(editingId, {
+          name: name.trim(),
+          type,
+          address: address.trim(),
+          city: city.trim(),
+          state: state.trim(),
+          pincode: pincode.trim() || '600001',
+          lat: parsedLat,
+          lng: parsedLng,
+          phone: phone.trim() || '+91 44 2400 0000',
+          openingHours: openingHours.trim(),
+        });
+        setCenters((prev) => prev.map((c) => (c.id === editingId ? updated : c)));
+        success(`Center "${updated.name}" updated.`);
+      } else {
+        const created = await centersService.addCenter({
+          name: name.trim(),
+          type,
+          address: address.trim(),
+          city: city.trim(),
+          state: state.trim(),
+          pincode: pincode.trim() || '600001',
+          lat: parsedLat,
+          lng: parsedLng,
+          phone: phone.trim() || '+91 44 2400 0000',
+          openingHours: openingHours.trim(),
+          workingDays: 'Monday to Friday',
+          servicesOffered: ['Aadhaar Enrolment', 'Certificate Issuance'],
+        });
+        setCenters((prev) => [created, ...prev]);
+        success(`Center "${created.name}" registered in PostgreSQL.`);
+      }
+      setIsModalOpen(false);
+    } catch (err) {
+      showError(getApiErrorMessage(err, 'Failed to save service center.'));
+    } finally {
+      setIsSaving(false);
+    }
   };
 
-  const handleDelete = (id: string, centerName: string) => {
-    if (window.confirm(`Delete "${centerName}" from the verified centers registry?`)) {
+  const handleDelete = async (id: string, centerName: string) => {
+    if (!window.confirm(`Delete "${centerName}" from the verified centers registry?`)) return;
+    try {
+      await centersService.deleteCenter(id);
       setCenters((prev) => prev.filter((c) => c.id !== id));
-      success(`Center "${centerName}" removed.`);
+      success(`Center "${centerName}" deleted.`);
+    } catch (err) {
+      showError(getApiErrorMessage(err, 'Failed to delete service center.'));
     }
   };
 
@@ -90,7 +154,6 @@ export const AdminCentersPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
-      {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-xl sm:text-2xl font-black text-navy-900 dark:text-white">
@@ -102,7 +165,7 @@ export const AdminCentersPage: React.FC = () => {
         </div>
 
         <button
-          onClick={() => setIsModalOpen(true)}
+          onClick={openCreateModal}
           className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-teal hover:bg-teal-600 text-white text-xs font-bold shadow-sm transition-all active:scale-95 shrink-0"
         >
           <Plus className="w-4 h-4" />
@@ -110,7 +173,6 @@ export const AdminCentersPage: React.FC = () => {
         </button>
       </div>
 
-      {/* Filter / Search Bar */}
       <div className="relative max-w-md">
         <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
         <input
@@ -122,9 +184,12 @@ export const AdminCentersPage: React.FC = () => {
         />
       </div>
 
-      {/* Centers Table */}
       {isLoading ? (
         <LoadingSpinner message="Loading center locations..." />
+      ) : loadError ? (
+        <ErrorState title="Could Not Load Centers" message={loadError} onRetry={fetchCenters} />
+      ) : filteredCenters.length === 0 ? (
+        <EmptyState title="No centers found" message="No service centers match your filter." />
       ) : (
         <div className="bg-white dark:bg-navy-900 rounded-2xl border border-slate-200 dark:border-navy-700 shadow-civic overflow-hidden">
           <div className="overflow-x-auto">
@@ -134,7 +199,7 @@ export const AdminCentersPage: React.FC = () => {
                   <th className="py-3.5 px-4">Center Details</th>
                   <th className="py-3.5 px-4">Type</th>
                   <th className="py-3.5 px-4">Location</th>
-                  <th className="py-3.5 px-4">Contact & Hours</th>
+                  <th className="py-3.5 px-4">Contact &amp; Hours</th>
                   <th className="py-3.5 px-4 text-right">Actions</th>
                 </tr>
               </thead>
@@ -158,7 +223,14 @@ export const AdminCentersPage: React.FC = () => {
                       <div>{center.phone}</div>
                       <div className="text-[10px] text-slate-400">{center.openingHours}</div>
                     </td>
-                    <td className="py-3.5 px-4 text-right">
+                    <td className="py-3.5 px-4 text-right space-x-1">
+                      <button
+                        onClick={() => openEditModal(center)}
+                        className="p-1.5 text-slate-400 hover:text-teal rounded-lg hover:bg-teal-50 dark:hover:bg-teal-950/40 transition-colors"
+                        title="Edit center"
+                      >
+                        <Edit2 className="w-4 h-4" />
+                      </button>
                       <button
                         onClick={() => handleDelete(center.id, center.name)}
                         className="p-1.5 text-slate-400 hover:text-rose-600 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/40 transition-colors"
@@ -175,14 +247,13 @@ export const AdminCentersPage: React.FC = () => {
         </div>
       )}
 
-      {/* Add Center Modal */}
       <Modal
         isOpen={isModalOpen}
         onClose={() => setIsModalOpen(false)}
-        title="Register Verified Service Center"
+        title={editingId ? 'Edit Service Center' : 'Register Verified Service Center'}
         maxWidth="lg"
       >
-        <form onSubmit={handleAddCenter} className="space-y-4">
+        <form onSubmit={handleSaveCenter} className="space-y-4">
           <FormInput
             label="Center Name"
             value={name}
@@ -283,9 +354,10 @@ export const AdminCentersPage: React.FC = () => {
             </button>
             <button
               type="submit"
-              className="px-5 py-2.5 bg-teal hover:bg-teal-600 text-white font-bold text-xs rounded-xl shadow-md transition-all active:scale-95"
+              disabled={isSaving}
+              className="px-5 py-2.5 bg-teal hover:bg-teal-600 text-white font-bold text-xs rounded-xl shadow-md transition-all active:scale-95 disabled:opacity-50"
             >
-              Register Center
+              {isSaving ? 'Saving...' : editingId ? 'Save Changes' : 'Register Center'}
             </button>
           </div>
         </form>

@@ -1,123 +1,367 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
-import { User, AuthState, UserRole } from '../types';
+import React, { useCallback, useEffect, useState } from 'react';
+import axios from 'axios';
+import apiClient, {
+  clearStoredTokens,
+  getApiErrorMessage,
+  getAuthMode,
+  getStoredAccessToken,
+  getStoredRefreshToken,
+  setStoredTokens,
+} from '../api/client';
+import { isSupabaseConfigured, supabase } from '../lib/supabase';
+import { User } from '../types';
+import {
+  AuthActionResult,
+  AuthContext,
+  ProfileUpdatePayload,
+} from './useAuth';
 
-interface AuthContextType extends AuthState {
-  login: (email: string, role?: UserRole) => Promise<boolean>;
-  register: (name: string, email: string, role?: UserRole) => Promise<boolean>;
-  logout: () => void;
-  toggleSaveService: (serviceId: string) => void;
-  isServiceSaved: (serviceId: string) => boolean;
+interface BackendAuthResponse {
+  user: User;
+  token: string;
+  refreshToken?: string;
 }
-
-const AuthContext = createContext<AuthContextType | undefined>(undefined);
-
-const DEMO_CITIZEN: User = {
-  id: 'usr-citizen-01',
-  name: 'Ananya Sharma',
-  email: 'citizen@egov.gov.in',
-  role: 'citizen',
-  phone: '+91 98765 43210',
-  state: 'Tamil Nadu',
-  savedServiceIds: ['pan-card', 'passport'],
-  createdAt: '2026-01-15T10:00:00Z',
-};
-
-const DEMO_ADMIN: User = {
-  id: 'usr-admin-01',
-  name: 'Rajesh Ramanathan (IAS)',
-  email: 'admin@egov.gov.in',
-  role: 'admin',
-  phone: '+91 94440 12345',
-  state: 'National Portal Admin',
-  savedServiceIds: [],
-  createdAt: '2025-06-01T09:00:00Z',
-};
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<User | null>(null);
   const [token, setToken] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
 
+  const clearSessionState = useCallback(() => {
+    setUser(null);
+    setToken(null);
+    clearStoredTokens();
+  }, []);
+
+  const fetchAuthenticatedUser = useCallback(async (accessToken: string): Promise<User> => {
+    const response = await apiClient.get<User>('/auth/me', {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    return response.data;
+  }, []);
+
+  const syncSupabaseSession = useCallback(
+    async (accessToken: string, overrides?: { name?: string; state?: string; phone?: string }): Promise<User> => {
+      const response = await apiClient.post<User>(
+        '/auth/supabase/sync',
+        overrides || {},
+        { headers: { Authorization: `Bearer ${accessToken}` } }
+      );
+      return response.data;
+    },
+    []
+  );
+
   useEffect(() => {
-    try {
-      const storedToken = localStorage.getItem('egov_auth_token');
-      const storedUser = localStorage.getItem('egov_user');
-      if (storedToken && storedUser) {
-        setToken(storedToken);
-        setUser(JSON.parse(storedUser));
+    let active = true;
+
+    const handleAuthExpired = () => {
+      if (active) {
+        clearSessionState();
       }
-    } catch (e) {
-      console.error('Failed to parse cached session', e);
+    };
+    window.addEventListener('egov:auth-expired', handleAuthExpired);
+
+    const hydrate = async () => {
+      try {
+        if (window.location.pathname.replace(/\/+$/, '') === '/auth/callback') {
+          return;
+        }
+
+        const mode = getAuthMode();
+        if (supabase && (mode === 'supabase' || (!mode && !getStoredAccessToken()))) {
+          const { data } = await supabase.auth.getSession();
+          const sbToken = data.session?.access_token;
+          if (sbToken) {
+            setStoredTokens(sbToken, null, 'supabase');
+            const verifiedUser = await fetchAuthenticatedUser(sbToken);
+            if (active) {
+              setToken(sbToken);
+              setUser(verifiedUser);
+            }
+            return;
+          }
+        }
+
+        const storedToken = getStoredAccessToken();
+        if (storedToken) {
+          const verifiedUser = await fetchAuthenticatedUser(storedToken);
+          if (active) {
+            setToken(getStoredAccessToken() || storedToken);
+            setUser(verifiedUser);
+          }
+        }
+      } catch {
+        if (active) {
+          clearSessionState();
+        }
+      } finally {
+        if (active) {
+          setIsLoading(false);
+        }
+      }
+    };
+
+    hydrate();
+
+    const authSubscription = supabase
+      ? supabase.auth.onAuthStateChange(async (event, session) => {
+          if (!active) return;
+
+          if (event === 'SIGNED_OUT') {
+            if (getAuthMode() !== 'local') {
+              clearSessionState();
+            }
+            return;
+          }
+
+          if (!session?.access_token) {
+            return;
+          }
+
+          if (event === 'TOKEN_REFRESHED' || event === 'USER_UPDATED') {
+            setStoredTokens(session.access_token, null, 'supabase');
+            setToken(session.access_token);
+            return;
+          }
+
+          if (event === 'SIGNED_IN') {
+            if (window.location.pathname.replace(/\/+$/, '') === '/auth/callback') {
+              return;
+            }
+            setStoredTokens(session.access_token, null, 'supabase');
+            setToken(session.access_token);
+            try {
+              const verifiedUser = await fetchAuthenticatedUser(session.access_token);
+              if (active) {
+                setUser(verifiedUser);
+              }
+            } catch {
+              // Handled by caller / interceptor
+            }
+          }
+        })
+      : null;
+
+    return () => {
+      active = false;
+      window.removeEventListener('egov:auth-expired', handleAuthExpired);
+      authSubscription?.data.subscription.unsubscribe();
+    };
+  }, [clearSessionState, fetchAuthenticatedUser, syncSupabaseSession]);
+
+  const login = async (email: string, password: string): Promise<AuthActionResult> => {
+    setIsLoading(true);
+    try {
+      try {
+        const response = await apiClient.post<BackendAuthResponse>('/auth/login', {
+          email: email.trim(),
+          password,
+        });
+        const { user: authUser, token: accessToken, refreshToken } = response.data;
+        setStoredTokens(accessToken, refreshToken, 'local');
+        setToken(accessToken);
+        setUser(authUser);
+        return { success: true, user: authUser };
+      } catch (backendErr) {
+        const status = axios.isAxiosError(backendErr) ? backendErr.response?.status : undefined;
+        // Fallback to Supabase password auth ONLY when backend returned 401 (e.g. Supabase-native user)
+        if (status === 401 && supabase) {
+          const { data, error } = await supabase.auth.signInWithPassword({
+            email: email.trim(),
+            password,
+          });
+          if (!error && data.session?.access_token) {
+            setStoredTokens(data.session.access_token, null, 'supabase');
+            const syncedUser = await syncSupabaseSession(data.session.access_token);
+            setToken(data.session.access_token);
+            setUser(syncedUser);
+            return { success: true, user: syncedUser };
+          }
+        }
+        throw backendErr;
+      }
+    } catch (err) {
+      return {
+        success: false,
+        error: getApiErrorMessage(err, 'Invalid email or password.'),
+      };
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  const register = async (
+    name: string,
+    email: string,
+    password: string,
+    state?: string,
+    phone?: string
+  ): Promise<AuthActionResult> => {
+    setIsLoading(true);
+    try {
+      const response = await apiClient.post<BackendAuthResponse>('/auth/register', {
+        name: name.trim(),
+        email: email.trim(),
+        password,
+        state: state?.trim() || undefined,
+        phone: phone?.trim() || undefined,
+      });
+      const { user: createdUser, token: accessToken, refreshToken } = response.data;
+      setStoredTokens(accessToken, refreshToken, 'local');
+      setToken(accessToken);
+      setUser(createdUser);
+      return { success: true, user: createdUser };
+    } catch (err) {
+      return {
+        success: false,
+        error: getApiErrorMessage(err, 'Registration could not be completed.'),
+      };
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const signInWithGoogle = useCallback(async (): Promise<void> => {
+    if (!supabase) {
+      throw new Error(
+        'Google OAuth requires Supabase configuration (VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY).'
+      );
+    }
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider: 'google',
+      options: {
+        redirectTo: `${window.location.origin}/auth/callback`,
+        queryParams: {
+          prompt: 'select_account',
+        },
+      },
+    });
+    if (error) {
+      throw new Error(error.message);
     }
   }, []);
 
-  const login = async (email: string, requestedRole: UserRole = 'citizen'): Promise<boolean> => {
-    setIsLoading(true);
-    try {
-      // Simulate network / auth handshake
-      await new Promise((resolve) => setTimeout(resolve, 600));
-
-      const isAdmin = email.toLowerCase().includes('admin') || requestedRole === 'admin';
-      const authenticatedUser: User = isAdmin ? { ...DEMO_ADMIN, email } : { ...DEMO_CITIZEN, email };
-      const generatedToken = `jwt_${isAdmin ? 'admin' : 'citizen'}_${Date.now()}`;
-
-      setUser(authenticatedUser);
-      setToken(generatedToken);
-      localStorage.setItem('egov_auth_token', generatedToken);
-      localStorage.setItem('egov_user', JSON.stringify(authenticatedUser));
-      return true;
-    } catch {
-      return false;
-    } finally {
+  const completeOAuthCallback = useCallback(async (): Promise<AuthActionResult> => {
+    if (!supabase) {
       setIsLoading(false);
-    }
-  };
-
-  const register = async (name: string, email: string, role: UserRole = 'citizen'): Promise<boolean> => {
-    setIsLoading(true);
-    try {
-      await new Promise((resolve) => setTimeout(resolve, 600));
-      const newUser: User = {
-        id: `usr_${Date.now()}`,
-        name,
-        email,
-        role,
-        savedServiceIds: [],
-        createdAt: new Date().toISOString(),
+      return {
+        success: false,
+        error: 'Supabase Auth is not configured in frontend environment.',
       };
-      const generatedToken = `jwt_${role}_${Date.now()}`;
+    }
+    setIsLoading(true);
+    try {
+      const searchParams = new URLSearchParams(window.location.search);
+      const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
 
-      setUser(newUser);
-      setToken(generatedToken);
-      localStorage.setItem('egov_auth_token', generatedToken);
-      localStorage.setItem('egov_user', JSON.stringify(newUser));
-      return true;
-    } catch {
-      return false;
+      const oauthError = searchParams.get('error') || hashParams.get('error');
+      const oauthErrorDescription =
+        searchParams.get('error_description') || hashParams.get('error_description');
+
+      if (oauthError) {
+        clearSessionState();
+        if (oauthError === 'access_denied') {
+          return {
+            success: false,
+            error: 'Google sign-in was cancelled. You can try again whenever you are ready.',
+          };
+        }
+        return {
+          success: false,
+          error: oauthErrorDescription || `Google authentication failed (${oauthError}).`,
+        };
+      }
+
+      let { data, error } = await supabase.auth.getSession();
+      if (!data.session?.access_token) {
+        const authCode = searchParams.get('code');
+        if (authCode) {
+          const exchanged = await supabase.auth.exchangeCodeForSession(authCode);
+          data = exchanged.data;
+          error = exchanged.error;
+        }
+      }
+
+      if (error || !data.session?.access_token) {
+        clearSessionState();
+        return {
+          success: false,
+          error: error?.message || 'OAuth session could not be established.',
+        };
+      }
+
+      setStoredTokens(data.session.access_token, null, 'supabase');
+      const syncedUser = await syncSupabaseSession(data.session.access_token);
+      setToken(data.session.access_token);
+      setUser(syncedUser);
+
+      if (window.location.search || window.location.hash) {
+        window.history.replaceState({}, document.title, window.location.pathname);
+      }
+
+      return { success: true, user: syncedUser };
+    } catch (err) {
+      clearSessionState();
+      if (supabase) {
+        await supabase.auth.signOut().catch(() => undefined);
+      }
+      return {
+        success: false,
+        error: getApiErrorMessage(err, 'Failed to synchronize Google account.'),
+      };
     } finally {
       setIsLoading(false);
     }
+  }, [clearSessionState, syncSupabaseSession]);
+
+  const logout = async (): Promise<void> => {
+    try {
+      const currentToken = getStoredAccessToken();
+      const refreshToken = getStoredRefreshToken();
+      const mode = getAuthMode();
+      if (currentToken) {
+        await apiClient
+          .post('/auth/logout', { refreshToken: mode === 'local' ? refreshToken : undefined })
+          .catch(() => undefined);
+      }
+      if (supabase && mode !== 'local') {
+        await supabase.auth.signOut().catch(() => undefined);
+      }
+    } finally {
+      clearSessionState();
+    }
   };
 
-  const logout = () => {
-    setUser(null);
-    setToken(null);
-    localStorage.removeItem('egov_auth_token');
-    localStorage.removeItem('egov_user');
+  const refreshUser = async (): Promise<User | null> => {
+    const activeToken = getStoredAccessToken();
+    if (!activeToken) return null;
+    const freshUser = await fetchAuthenticatedUser(activeToken);
+    setUser(freshUser);
+    return freshUser;
   };
 
-  const toggleSaveService = (serviceId: string) => {
-    if (!user) return;
-    const isSaved = user.savedServiceIds.includes(serviceId);
-    const updatedIds = isSaved
-      ? user.savedServiceIds.filter((id) => id !== serviceId)
-      : [...user.savedServiceIds, serviceId];
+  const updateProfile = async (payload: ProfileUpdatePayload): Promise<User> => {
+    const response = await apiClient.put<User>('/users/me', payload);
+    setUser(response.data);
+    return response.data;
+  };
 
-    const updatedUser = { ...user, savedServiceIds: updatedIds };
+  const toggleSaveService = async (serviceId: string): Promise<boolean> => {
+    if (!user) {
+      throw new Error('Authentication required to bookmark services.');
+    }
+    const currentlySaved = user.savedServiceIds.includes(serviceId);
+    const response = currentlySaved
+      ? await apiClient.delete<{ savedServiceIds: string[] }>(`/users/saved-services/${serviceId}`)
+      : await apiClient.post<{ savedServiceIds: string[] }>(`/users/saved-services/${serviceId}`);
+
+    const updatedUser: User = {
+      ...user,
+      savedServiceIds: response.data.savedServiceIds,
+    };
     setUser(updatedUser);
-    localStorage.setItem('egov_user', JSON.stringify(updatedUser));
+    return !currentlySaved;
   };
 
   const isServiceSaved = (serviceId: string): boolean => {
@@ -131,9 +375,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         token,
         isAuthenticated: !!user && !!token,
         isLoading,
+        isSupabaseEnabled: isSupabaseConfigured,
         login,
         register,
+        signInWithGoogle,
+        completeOAuthCallback,
         logout,
+        refreshUser,
+        updateProfile,
         toggleSaveService,
         isServiceSaved,
       }}
@@ -141,12 +390,4 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       {children}
     </AuthContext.Provider>
   );
-};
-
-export const useAuth = (): AuthContextType => {
-  const context = useContext(AuthContext);
-  if (!context) {
-    throw new Error('useAuth must be used within an AuthProvider');
-  }
-  return context;
 };

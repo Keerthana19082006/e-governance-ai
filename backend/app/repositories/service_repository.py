@@ -17,6 +17,7 @@ class ServiceRepository(BaseRepository[GovernmentService]):
             .options(
                 selectinload(GovernmentService.steps),
                 selectinload(GovernmentService.faqs),
+                selectinload(GovernmentService.document_links),
             )
         )
         result = await self.db.execute(stmt)
@@ -42,13 +43,11 @@ class ServiceRepository(BaseRepository[GovernmentService]):
         skip: int = 0,
         limit: int = 50,
         sort_by: str = "popular",
+        queries: Optional[List[str]] = None,
     ) -> List[GovernmentService]:
-        stmt = (
-            select(GovernmentService)
-            .options(
-                selectinload(GovernmentService.steps),
-                selectinload(GovernmentService.faqs),
-            )
+        stmt = select(GovernmentService).options(
+            selectinload(GovernmentService.steps),
+            selectinload(GovernmentService.faqs),
         )
 
         if active_only:
@@ -57,16 +56,25 @@ class ServiceRepository(BaseRepository[GovernmentService]):
         if category and category.lower() != "all":
             stmt = stmt.where(GovernmentService.category == category.lower().strip())
 
-        if query:
-            q = f"%{query.lower().strip()}%"
-            stmt = stmt.where(
-                or_(
-                    func.lower(GovernmentService.title).like(q),
-                    func.lower(GovernmentService.code).like(q),
-                    func.lower(GovernmentService.short_description).like(q),
-                    func.lower(GovernmentService.full_description).like(q),
+        terms: List[str] = []
+        if query and query.strip():
+            terms.append(query.lower().strip())
+        if queries:
+            terms.extend(t.lower().strip() for t in queries if t and t.strip())
+
+        if terms:
+            clauses = []
+            for term in terms:
+                q = f"%{term}%"
+                clauses.extend(
+                    [
+                        func.lower(GovernmentService.title).like(q),
+                        func.lower(GovernmentService.code).like(q),
+                        func.lower(GovernmentService.short_description).like(q),
+                        func.lower(GovernmentService.full_description).like(q),
+                    ]
                 )
-            )
+            stmt = stmt.where(or_(*clauses))
 
         if sort_by == "popular":
             stmt = stmt.order_by(GovernmentService.is_popular.desc(), GovernmentService.title.asc())
@@ -104,8 +112,7 @@ class ServiceRepository(BaseRepository[GovernmentService]):
             service.faqs = [ServiceFAQ(**faq) for faq in faqs_data]
 
         self.db.add(service)
-        await self.db.commit()
-        await self.db.refresh(service)
+        await self.db.flush()
         return await self.get_by_id(service.id)  # type: ignore
 
     async def update_service(
@@ -121,28 +128,26 @@ class ServiceRepository(BaseRepository[GovernmentService]):
 
         if steps_data is not None:
             service.steps.clear()
+            await self.db.flush()
             for step in steps_data:
                 service.steps.append(ApplicationStep(**step))
 
         if faqs_data is not None:
             service.faqs.clear()
+            await self.db.flush()
             for faq in faqs_data:
                 service.faqs.append(ServiceFAQ(**faq))
 
-        await self.db.commit()
-        await self.db.refresh(service)
+        await self.db.flush()
         return await self.get_by_id(service.id)  # type: ignore
 
-    async def delete_service(self, service_id: str) -> bool:
-        service = await self.get_by_id(service_id)
-        if not service:
-            return False
+    async def delete_service(self, service: GovernmentService) -> bool:
         await self.db.delete(service)
-        await self.db.commit()
+        await self.db.flush()
         return True
 
     async def count_services(self) -> int:
-        stmt = select(func.count(GovernmentService.id))
+        stmt = select(func.count(GovernmentService.id)).where(GovernmentService.is_active == True)
         result = await self.db.execute(stmt)
         return result.scalar() or 0
 

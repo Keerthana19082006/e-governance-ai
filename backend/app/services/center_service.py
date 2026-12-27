@@ -11,8 +11,8 @@ from app.schemas.center import CenterCreate, CenterResponse, CenterUpdate
 
 
 def calculate_haversine_distance(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
-    """Calculate the great-circle distance between two points in kilometers."""
-    R = 6371.0  # Radius of Earth in kilometers
+    """Calculate the great-circle distance between two coordinates in kilometers."""
+    earth_radius_km = 6371.0
     dlat = math.radians(lat2 - lat1)
     dlon = math.radians(lon2 - lon1)
     a = (
@@ -22,7 +22,7 @@ def calculate_haversine_distance(lat1: float, lon1: float, lat2: float, lon2: fl
         * math.sin(dlon / 2.0) ** 2
     )
     c = 2.0 * math.atan2(math.sqrt(a), math.sqrt(1.0 - a))
-    return round(R * c, 2)
+    return round(earth_radius_km * c, 2)
 
 
 class CenterService:
@@ -75,7 +75,7 @@ class CenterService:
             limit=limit,
         )
 
-        responses = []
+        responses: List[CenterResponse] = []
         for c in centers:
             dist = None
             if user_lat is not None and user_lng is not None:
@@ -83,7 +83,7 @@ class CenterService:
             responses.append(self._to_response(c, distance_km=dist))
 
         if user_lat is not None and user_lng is not None:
-            responses.sort(key=lambda x: x.distance_km if x.distance_km is not None else 99999)
+            responses.sort(key=lambda x: x.distance_km if x.distance_km is not None else 99999.0)
 
         return responses
 
@@ -94,15 +94,27 @@ class CenterService:
         radius_km: float = 25.0,
         center_type: Optional[str] = None,
     ) -> List[CenterResponse]:
-        all_centers = await self.repo.get_all(center_type=center_type, active_only=True, limit=500)
-        nearby: List[CenterResponse] = []
+        # SQL bounding-box pre-filter eliminates arbitrary row caps while scaling cleanly
+        lat_delta = radius_km / 111.0
+        cos_lat = max(abs(math.cos(math.radians(latitude))), 0.1)
+        lng_delta = radius_km / (111.0 * cos_lat)
 
-        for c in all_centers:
+        candidates = await self.repo.get_in_bounding_box(
+            min_lat=max(-90.0, latitude - lat_delta),
+            max_lat=min(90.0, latitude + lat_delta),
+            min_lng=max(-180.0, longitude - lng_delta),
+            max_lng=min(180.0, longitude + lng_delta),
+            center_type=center_type,
+            active_only=True,
+        )
+
+        nearby: List[CenterResponse] = []
+        for c in candidates:
             dist = calculate_haversine_distance(latitude, longitude, c.lat, c.lng)
             if dist <= radius_km:
                 nearby.append(self._to_response(c, distance_km=dist))
 
-        nearby.sort(key=lambda x: x.distance_km if x.distance_km is not None else 99999)
+        nearby.sort(key=lambda x: x.distance_km if x.distance_km is not None else 99999.0)
         return nearby
 
     async def get_center_by_id(self, center_id: str) -> CenterResponse:
@@ -127,6 +139,7 @@ class CenterService:
 
         center_dict = data.model_dump(exclude={"id"})
         center_dict["id"] = center_id
+        center_dict["type"] = center_dict["type"].lower().strip()
 
         created = await self.repo.create_center(center_dict)
 
@@ -139,7 +152,7 @@ class CenterService:
             details={"name": data.name, "type": data.type, "city": data.city},
             ip_address=ip_address,
         )
-
+        await self.db.commit()
         return self._to_response(created)
 
     async def update_center(
@@ -157,6 +170,9 @@ class CenterService:
             )
 
         update_dict = data.model_dump(exclude_unset=True)
+        if "type" in update_dict and update_dict["type"]:
+            update_dict["type"] = update_dict["type"].lower().strip()
+
         updated = await self.repo.update_center(center, update_dict)
 
         await self.audit_repo.log_action(
@@ -168,7 +184,7 @@ class CenterService:
             details={"updated_fields": list(update_dict.keys())},
             ip_address=ip_address,
         )
-
+        await self.db.commit()
         return self._to_response(updated)
 
     async def delete_center(
@@ -184,7 +200,8 @@ class CenterService:
                 detail=f"Service center with ID '{center_id}' not found.",
             )
 
-        success = await self.repo.delete_center(center_id)
+        deleted_name = center.name
+        success = await self.repo.delete_center(center)
 
         await self.audit_repo.log_action(
             admin_id=admin_user.id,
@@ -192,8 +209,8 @@ class CenterService:
             action="DELETE",
             entity_type="CENTER",
             entity_id=center_id,
-            details={"deleted_name": center.name},
+            details={"deleted_name": deleted_name},
             ip_address=ip_address,
         )
-
+        await self.db.commit()
         return success

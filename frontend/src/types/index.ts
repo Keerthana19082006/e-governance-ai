@@ -5,9 +5,13 @@ export interface User {
   name: string;
   email: string;
   role: UserRole;
-  phone?: string;
-  state?: string;
+  authProvider?: string;
+  avatarUrl?: string | null;
+  phone?: string | null;
+  state?: string | null;
+  isActive?: boolean;
   savedServiceIds: string[];
+  lastLoginAt?: string | null;
   createdAt: string;
 }
 
@@ -18,12 +22,12 @@ export interface AuthState {
   isLoading: boolean;
 }
 
-export type ServiceCategory = 
-  | 'identity' 
-  | 'certificates' 
-  | 'welfare' 
-  | 'transport' 
-  | 'business' 
+export type ServiceCategory =
+  | 'identity'
+  | 'certificates'
+  | 'welfare'
+  | 'transport'
+  | 'business'
   | 'education';
 
 export interface ApplicationStep {
@@ -55,6 +59,9 @@ export interface GovernmentService {
   steps: ApplicationStep[];
   faqs: FAQ[];
   isPopular?: boolean;
+  isActive?: boolean;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface DocumentItem {
@@ -65,6 +72,10 @@ export interface DocumentItem {
   acceptableProofs: string[];
   instructions: string;
   services: string[];
+  serviceIds?: string[];
+  isActive?: boolean;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export type CenterType = 'csc' | 'aadhaar' | 'passport' | 'taluk' | 'eseva';
@@ -80,11 +91,20 @@ export interface ServiceCenter {
   lat: number;
   lng: number;
   phone: string;
-  email?: string;
+  email?: string | null;
   openingHours: string;
   workingDays: string;
   servicesOffered: string[];
-  distanceKm?: number;
+  isActive?: boolean;
+  distanceKm?: number | null;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface SuggestedAction {
+  label: string;
+  link?: string;
+  action?: string;
 }
 
 export interface ChatMessage {
@@ -93,11 +113,8 @@ export interface ChatMessage {
   text: string;
   timestamp: string;
   isError?: boolean;
-  suggestedActions?: {
-    label: string;
-    link?: string;
-    action?: string;
-  }[];
+  suggestedActions?: SuggestedAction[];
+  sources?: Array<{ title?: string; url?: string; portal?: string }>;
 }
 
 export interface AdminStats {
@@ -120,6 +137,18 @@ export interface AdminStats {
     name: string;
     count: number;
   }[];
+}
+
+export interface AuditLog {
+  id: string;
+  adminId?: string | null;
+  adminEmail: string;
+  action: string;
+  entityType: string;
+  entityId?: string | null;
+  details: Record<string, unknown>;
+  ipAddress?: string | null;
+  createdAt: string;
 }
 
 export type SupportedLanguage = 'en' | 'ta' | 'te' | 'hi';

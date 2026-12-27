@@ -1,78 +1,86 @@
 import apiClient from '../api/client';
-import { MOCK_SERVICES } from '../api/mockData';
-import { GovernmentService, ServiceCategory } from '../types';
+import { ApplicationStep, FAQ, GovernmentService, ServiceCategory } from '../types';
+
+export interface ServiceWritePayload {
+  title: string;
+  code: string;
+  category: ServiceCategory;
+  shortDescription: string;
+  fullDescription: string;
+  eligibility: string[];
+  requiredDocuments: string[];
+  requiredDocumentsCount?: number;
+  processingTime: string;
+  fee: string;
+  officialPortalUrl: string;
+  officialPortalName: string;
+  iconName?: string;
+  isPopular?: boolean;
+  isActive?: boolean;
+  steps?: ApplicationStep[];
+  faqs?: FAQ[];
+}
 
 export const servicesService = {
-  async getAllServices(): Promise<GovernmentService[]> {
-    try {
-      const response = await apiClient.get<GovernmentService[]>('/services');
-      if (response.data && response.data.length > 0) {
-        return response.data;
-      }
-      return MOCK_SERVICES;
-    } catch {
-      // Graceful fallback to verified civic dataset
-      return MOCK_SERVICES;
-    }
+  async getAllServices(params?: {
+    q?: string;
+    category?: ServiceCategory | 'all';
+    activeOnly?: boolean;
+    skip?: number;
+    limit?: number;
+    sortBy?: 'popular' | 'title' | 'recent';
+  }): Promise<GovernmentService[]> {
+    const queryParams: Record<string, string | number | boolean> = {};
+    if (params?.q) queryParams.q = params.q;
+    if (params?.category && params.category !== 'all') queryParams.category = params.category;
+    if (params?.activeOnly !== undefined) queryParams.active_only = params.activeOnly;
+    if (params?.skip !== undefined) queryParams.skip = params.skip;
+    if (params?.limit !== undefined) queryParams.limit = params.limit;
+    if (params?.sortBy) queryParams.sort_by = params.sortBy;
+
+    const response = await apiClient.get<GovernmentService[]>('/services', { params: queryParams });
+    return response.data;
   },
 
-  async getServiceById(id: string): Promise<GovernmentService | undefined> {
-    try {
-      const response = await apiClient.get<GovernmentService>(`/services/${id}`);
-      if (response.data) return response.data;
-      return MOCK_SERVICES.find((s) => s.id === id);
-    } catch {
-      return MOCK_SERVICES.find((s) => s.id === id);
-    }
+  async getServiceById(id: string): Promise<GovernmentService> {
+    const response = await apiClient.get<GovernmentService>(`/services/${encodeURIComponent(id)}`);
+    return response.data;
   },
 
   async getPopularServices(): Promise<GovernmentService[]> {
-    const all = await this.getAllServices();
+    const all = await this.getAllServices({ sortBy: 'popular', limit: 20 });
     return all.filter((s) => s.isPopular);
   },
 
-  async searchServices(query: string, category?: ServiceCategory | 'all'): Promise<GovernmentService[]> {
-    const all = await this.getAllServices();
-    const q = query.toLowerCase().trim();
-
-    return all.filter((service) => {
-      const matchesCategory = !category || category === 'all' || service.category === category;
-      const matchesQuery =
-        !q ||
-        service.title.toLowerCase().includes(q) ||
-        service.shortDescription.toLowerCase().includes(q) ||
-        service.requiredDocuments.some((d) => d.toLowerCase().includes(q)) ||
-        service.eligibility.some((e) => e.toLowerCase().includes(q));
-
-      return matchesCategory && matchesQuery;
+  async searchServices(
+    query: string,
+    category?: ServiceCategory | 'all'
+  ): Promise<GovernmentService[]> {
+    return this.getAllServices({
+      q: query.trim() || undefined,
+      category: category || 'all',
+      limit: 100,
     });
   },
 
-  async createService(newService: Omit<GovernmentService, 'id'>): Promise<GovernmentService> {
-    const created: GovernmentService = {
-      ...newService,
-      id: `srv-${Date.now()}`,
-    };
-    try {
-      const response = await apiClient.post<GovernmentService>('/admin/services', created);
-      return response.data || created;
-    } catch {
-      MOCK_SERVICES.unshift(created);
-      return created;
-    }
+  async createService(payload: ServiceWritePayload): Promise<GovernmentService> {
+    const response = await apiClient.post<GovernmentService>('/services', payload);
+    return response.data;
   },
 
-  async deleteService(id: string): Promise<boolean> {
-    try {
-      await apiClient.delete(`/admin/services/${id}`);
-      return true;
-    } catch {
-      const index = MOCK_SERVICES.findIndex((s) => s.id === id);
-      if (index !== -1) {
-        MOCK_SERVICES.splice(index, 1);
-      }
-      return true;
-    }
+  async updateService(
+    id: string,
+    payload: Partial<ServiceWritePayload>
+  ): Promise<GovernmentService> {
+    const response = await apiClient.put<GovernmentService>(
+      `/services/${encodeURIComponent(id)}`,
+      payload
+    );
+    return response.data;
+  },
+
+  async deleteService(id: string): Promise<void> {
+    await apiClient.delete(`/services/${encodeURIComponent(id)}`);
   },
 };
 

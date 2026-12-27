@@ -1,0 +1,50 @@
+services:
+  - type: web
+    name: egovernance-ai-backend
+    runtime: python
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port $PORT --proxy-headers --forwarded-allow-ips="*"
+    healthCheckPath: /api/health
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: AUTO_INIT_DB
+        value: "false"
+      - key: SEED_ON_STARTUP
+        value: "false"
+      - key: TRUST_PROXY_HEADERS
+        value: "true"
+      - key: AI_CONNECT_TIMEOUT_SECONDS
+        value: "3"
+      - key: AI_TIMEOUT_SECONDS
+        value: "7"
+      - key: AI_TOTAL_DEADLINE_SECONDS
+        value: "16"
+      - key: AI_SLOT_COOLDOWN_SECONDS
+        value: "30"
+      - key: GEMINI_MODEL
+        value: gemini-2.5-flash
+      - key: GROK_MODEL
+        value: grok-4.3
+      - key: SECRET_KEY
+        sync: false
+      - key: DATABASE_URL
+        sync: false
+      - key: SYNC_DATABASE_URL
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_ANON_KEY
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
+      - key: GEMINI_API_KEY_1
+        sync: false
+      - key: GEMINI_API_KEY_2
+        sync: false
+      - key: GROK_API_KEY
+        sync: false
+

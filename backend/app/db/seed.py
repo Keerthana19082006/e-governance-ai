@@ -5,7 +5,7 @@ from app.core.security import get_password_hash
 from app.db.session import AsyncSessionLocal, init_db
 from app.models.center import ServiceCenter
 from app.models.document import DocumentItem
-from app.models.service import ApplicationStep, GovernmentService, ServiceFAQ
+from app.models.service import ApplicationStep, GovernmentService, ServiceDocument, ServiceFAQ
 from app.models.user import User, UserSavedService
 
 SEED_SERVICES = [
@@ -679,8 +679,12 @@ SEED_CENTERS = [
 
 
 async def seed_database() -> None:
-    """Populate database with official Indian government services, documents, centers, and default users."""
-    logger.info("Initializing database schema...")
+    """Populate database with development/demo civic data (services, documents, centers, users)."""
+    if settings.is_production:
+        logger.warning("Refusing to run demo seed_database() in production environment.")
+        return
+
+    logger.info("Running development database seed...")
     await init_db()
 
     async with AsyncSessionLocal() as session:
@@ -694,6 +698,7 @@ async def seed_database() -> None:
                 email=admin_email,
                 hashed_password=get_password_hash(settings.FIRST_SUPERUSER_PASSWORD),
                 role="admin",
+                auth_provider="email",
                 phone="+91 94440 12345",
                 state="National Portal Admin",
                 is_active=True,
@@ -711,6 +716,7 @@ async def seed_database() -> None:
                 email=citizen_email,
                 hashed_password=get_password_hash(settings.FIRST_CITIZEN_PASSWORD),
                 role="citizen",
+                auth_provider="email",
                 phone="+91 98765 43210",
                 state="Tamil Nadu",
                 is_active=True,
@@ -718,9 +724,28 @@ async def seed_database() -> None:
             session.add(citizen)
             logger.info(f"Seeded Citizen User: {citizen_email}")
 
-        await session.commit()
+        await session.flush()
 
-        # Seed saved services for demo citizen
+        # 3. Seed Government Services (copy dicts so SEED_SERVICES remains immutable)
+        seeded_services = []
+        for raw_svc in SEED_SERVICES:
+            svc_data = dict(raw_svc)
+            existing = await session.get(GovernmentService, svc_data["id"])
+            if not existing:
+                steps_data = svc_data.pop("steps", [])
+                faqs_data = svc_data.pop("faqs", [])
+                service = GovernmentService(**svc_data)
+                service.steps = [ApplicationStep(**step) for step in steps_data]
+                service.faqs = [ServiceFAQ(**faq) for faq in faqs_data]
+                session.add(service)
+                seeded_services.append(service)
+            else:
+                seeded_services.append(existing)
+
+        await session.flush()
+        logger.info(f"Verified {len(SEED_SERVICES)} Government Services.")
+
+        # Seed saved services for demo citizen (only after services exist for FK integrity)
         for s_id in ["pan-card", "passport"]:
             existing_saved = await session.get(UserSavedService, f"uss-{s_id}")
             if not existing_saved:
@@ -730,31 +755,29 @@ async def seed_database() -> None:
                     service_id=s_id,
                 )
                 session.add(saved)
-        await session.commit()
 
-        # 3. Seed Government Services
-        for svc_data in SEED_SERVICES:
-            existing = await session.get(GovernmentService, svc_data["id"])
-            if not existing:
-                steps_data = svc_data.pop("steps", [])
-                faqs_data = svc_data.pop("faqs", [])
-                service = GovernmentService(**svc_data)
-                service.steps = [ApplicationStep(**step) for step in steps_data]
-                service.faqs = [ServiceFAQ(**faq) for faq in faqs_data]
-                session.add(service)
-
-        logger.info(f"Seeded {len(SEED_SERVICES)} verified Government Services.")
-        await session.commit()
-
-        # 4. Seed Documents
-        for doc_data in SEED_DOCUMENTS:
-            existing = await session.get(DocumentItem, doc_data["id"])
-            if not existing:
+        # 4. Seed Documents and normalize service_documents links
+        for raw_doc in SEED_DOCUMENTS:
+            doc_data = dict(raw_doc)
+            existing_doc = await session.get(DocumentItem, doc_data["id"])
+            if not existing_doc:
                 doc = DocumentItem(**doc_data)
                 session.add(doc)
+                await session.flush()
+            else:
+                doc = existing_doc
 
-        logger.info(f"Seeded {len(SEED_DOCUMENTS)} verified Document Requirements.")
-        await session.commit()
+            for svc in seeded_services:
+                svc_title_lower = svc.title.lower()
+                if any(
+                    label.lower() in svc_title_lower or svc_title_lower in label.lower()
+                    for label in (doc.services or [])
+                ):
+                    existing_link = await session.get(ServiceDocument, (svc.id, doc.id))
+                    if not existing_link:
+                        session.add(ServiceDocument(service_id=svc.id, document_id=doc.id))
+
+        logger.info(f"Verified {len(SEED_DOCUMENTS)} Document Requirements.")
 
         # 5. Seed Service Centers
         for cnt_data in SEED_CENTERS:
@@ -763,10 +786,10 @@ async def seed_database() -> None:
                 center = ServiceCenter(**cnt_data)
                 session.add(center)
 
-        logger.info(f"Seeded {len(SEED_CENTERS)} verified Service Centers across India.")
+        logger.info(f"Verified {len(SEED_CENTERS)} Service Centers across India.")
         await session.commit()
 
-    logger.info("Database seeding completed successfully.")
+    logger.info("Development database seeding completed successfully.")
 
 
 if __name__ == "__main__":

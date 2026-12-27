@@ -7,10 +7,11 @@ from app.schemas.common import CamelModel
 class DocumentBase(CamelModel):
     name: str = Field(..., min_length=2, max_length=255)
     category: str = Field(..., min_length=2, max_length=64)
-    description: str
+    description: str = Field(..., min_length=2)
     acceptable_proofs: List[str] = Field(default_factory=list)
-    instructions: str
+    instructions: str = ""
     services: List[str] = Field(default_factory=list)
+    service_ids: List[str] = Field(default_factory=list)
     is_active: Optional[bool] = True
 
 
@@ -19,12 +20,13 @@ class DocumentCreate(DocumentBase):
 
 
 class DocumentUpdate(CamelModel):
-    name: Optional[str] = None
-    category: Optional[str] = None
+    name: Optional[str] = Field(default=None, min_length=2, max_length=255)
+    category: Optional[str] = Field(default=None, min_length=2, max_length=64)
     description: Optional[str] = None
     acceptable_proofs: Optional[List[str]] = None
     instructions: Optional[str] = None
     services: Optional[List[str]] = None
+    service_ids: Optional[List[str]] = None
     is_active: Optional[bool] = None
 
 

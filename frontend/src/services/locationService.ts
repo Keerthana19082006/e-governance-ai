@@ -20,7 +20,6 @@ export interface UserLocation {
 }
 
 export const locationService = {
-  // Search places across India like Google Maps suggestions using OpenStreetMap Nominatim
   async searchPlaces(query: string): Promise<PlaceSuggestion[]> {
     const q = query.trim();
     if (!q || q.length < 2) return [];
@@ -38,14 +37,20 @@ export const locationService = {
       if (!response.ok) return [];
       const data = await response.json();
 
-      return data.map((item: any) => {
+      return data.map((item: {
+        place_id?: number;
+        osm_id?: number;
+        display_name?: string;
+        lat: string;
+        lon: string;
+      }) => {
         const parts = (item.display_name || '').split(',').map((s: string) => s.trim());
         const mainText = parts[0] || q;
         const secondaryText = parts.slice(1, 4).join(', ');
 
         return {
           id: String(item.place_id || item.osm_id || Math.random()),
-          displayName: item.display_name,
+          displayName: item.display_name || q,
           mainText,
           secondaryText: secondaryText || 'India',
           lat: parseFloat(item.lat),
@@ -57,8 +62,7 @@ export const locationService = {
     }
   },
 
-  // Auto-detect location: tries browser GPS first, then falls back to IP geolocation
-  async detectLocation(): Promise<UserLocation> {
+  async detectLocation(): Promise<UserLocation | null> {
     // 1. Try Browser GPS
     if (typeof navigator !== 'undefined' && navigator.geolocation) {
       try {
@@ -73,7 +77,6 @@ export const locationService = {
         const lat = position.coords.latitude;
         const lng = position.coords.longitude;
 
-        // Reverse geocode to get human-friendly locality name
         try {
           const revUrl = `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}`;
           const revRes = await fetch(revUrl, {
@@ -104,7 +107,7 @@ export const locationService = {
             };
           }
         } catch {
-          // If reverse geocoding fails, still return GPS coordinates
+          // Reverse geocoding failure still leaves valid coordinates
         }
 
         return {
@@ -114,38 +117,45 @@ export const locationService = {
           isGps: true,
         };
       } catch {
-        // Geolocation denied, unavailable, or timed out -> fall through to IP detection
+        // Permission denied or unavailable
       }
     }
 
-    // 2. Try Backend IP Geolocation endpoint
+    // 2. Try Backend Client IP Geolocation (only succeeds when client IP is publicly routable)
     try {
-      const response = await apiClient.get<any>('/centers/detect-location');
-      if (response.data && response.data.lat && response.data.lng) {
+      const response = await apiClient.get<{
+        detected?: boolean;
+        lat?: number | null;
+        lng?: number | null;
+        label?: string | null;
+        city?: string | null;
+        state?: string | null;
+        pincode?: string | null;
+      }>('/centers/detect-location');
+
+      if (
+        response.data?.detected &&
+        typeof response.data.lat === 'number' &&
+        typeof response.data.lng === 'number'
+      ) {
         return {
-          label: response.data.label || `${response.data.city}, ${response.data.state}`,
+          label:
+            response.data.label ||
+            [response.data.city, response.data.state].filter(Boolean).join(', ') ||
+            'Detected Locality',
           lat: response.data.lat,
           lng: response.data.lng,
-          city: response.data.city,
-          state: response.data.state,
-          pincode: response.data.pincode,
+          city: response.data.city || undefined,
+          state: response.data.state || undefined,
+          pincode: response.data.pincode || undefined,
           isGps: false,
         };
       }
     } catch {
-      // Backend fallback
+      // Ignore backend IP detection failure
     }
 
-    // 3. Fallback to Koothanallur / Tamil Nadu
-    return {
-      label: 'Koothanallur, Tamil Nadu',
-      lat: 10.7012,
-      lng: 79.5345,
-      city: 'Koothanallur',
-      state: 'Tamil Nadu',
-      pincode: '614101',
-      isGps: false,
-    };
+    return null;
   },
 };
 

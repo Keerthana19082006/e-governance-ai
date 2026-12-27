@@ -1,23 +1,33 @@
 import re
+import secrets
 from typing import Any, Dict, List, Optional
-import httpx
+from fastapi import HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
-from app.core.config import settings
-from app.core.logging import logger
+from app.core.security import hash_token_value
 from app.models.user import User
+from app.repositories.center_repository import CenterRepository
 from app.repositories.chat_repository import ChatRepository
 from app.repositories.document_repository import DocumentRepository
 from app.repositories.service_repository import ServiceRepository
 from app.schemas.chatbot import (
+    ChatConversationDetail,
+    ChatMessageItem,
     ChatbotMessageRequest,
     ChatbotMessageResponse,
     SuggestedAction,
 )
+from app.services.ai_provider_manager import (
+    AIAllProvidersFailedError,
+    AICompletionResult,
+    AINonRetryableRequestError,
+    ai_provider_manager,
+)
 
+# Verified offline civic reference snippets keyed by service topic & language
 VERIFIED_KNOWLEDGE_BASE: Dict[str, Dict[str, Dict[str, Any]]] = {
     "pan": {
         "en": {
-            "answer": """### 📄 Documents Required for PAN Card (Form 49A)
+            "answer": """### Documents Required for PAN Card (Form 49A)
 
 To apply for a fresh PAN Card online or offline, you need:
 
@@ -36,15 +46,16 @@ To apply for a fresh PAN Card online or offline, you need:
 
 4. **Photographs**: 2 recent color passport-size photos (for physical application).
 
-💡 *Tip: If you have an Aadhaar linked with your active mobile number, you can generate an instant e-PAN completely free within 10 minutes!*""",
+*Tip: If your Aadhaar is linked with an active mobile number, you can generate an instant e-PAN free of cost.*""",
             "source": "Income Tax Department (Protean NSDL / UTIITSL)",
+            "portal_url": "https://www.onlineservices.nsdl.com/paam/endUserRegisterContact.html",
             "suggested_actions": [
                 {"label": "View PAN Card Guide", "action": "/services/pan-card"},
                 {"label": "NSDL Official Portal", "link": "https://www.onlineservices.nsdl.com/paam/endUserRegisterContact.html"},
             ],
         },
         "ta": {
-            "answer": """### 📄 பான் கார்டுக்கு (PAN Card) தேவையான ஆவணங்கள்
+            "answer": """### பான் கார்டுக்கு (PAN Card) தேவையான ஆவணங்கள்
 
 புதிய பான் கார்டுக்கு விண்ணப்பிக்க தேவையான முதன்மை ஆவணங்கள்:
 
@@ -55,60 +66,40 @@ To apply for a fresh PAN Card online or offline, you need:
 2. **முகவரிச் சான்று**:
    - மின்சாரக் கட்டண ரசீது அல்லது குடிநீர் கட்டண ரசீது (3 மாதங்களுக்குள்)
    - வங்கி கணக்கு புத்தகம் / அறிக்கை
-   - ஆதார் அட்டை
 
 3. **பிறந்த தேதி சான்று**:
-   - பிறப்புச் சான்றிதழ் அல்லது 10-ஆம் வகுப்பு மதிப்பெண் பட்டியல்
-
-💡 *குறிப்பு: உங்கள் ஆதாருடன் மொபைல் எண் இணைக்கப்பட்டிருந்தால், 10 நிமிடங்களில் இலவச e-PAN பெறலாம்!*""",
+   - பிறப்புச் சான்றிதழ் அல்லது 10-ஆம் வகுப்பு மதிப்பெண் பட்டியல்""",
             "source": "வருமான வரித்துறை (NSDL / UTIITSL)",
+            "portal_url": "https://www.onlineservices.nsdl.com/paam/endUserRegisterContact.html",
             "suggested_actions": [
                 {"label": "பான் கார்டு வழிகாட்டி", "action": "/services/pan-card"},
                 {"label": "அதிகாரப்பூர்வ தளம்", "link": "https://www.onlineservices.nsdl.com/paam/endUserRegisterContact.html"},
             ],
         },
         "te": {
-            "answer": """### 📄 పాన్ కార్డ్ కోసం అవసరమైన పత్రాలు
+            "answer": """### పాన్ కార్డ్ కోసం అవసరమైన పత్రాలు
 
 కొత్త పాన్ కార్డ్ దరఖాస్తుకు అవసరమైన పత్రాలు:
 
-1. **గుర్తింపు రుజువు (POI)**:
-   - ఆధార్ కార్డ్ (తక్షణ e-KYC కోసం ఉత్తమం)
-   - పాస్‌పోర్ట్, ఓటరు గుర్తింపు కార్డు లేదా డ్రైవింగ్ లైసెన్స్
-
-2. **చిరునామా రుజువు (POA)**:
-   - విద్యుత్ బిల్లు లేదా నీటి బిల్లు (3 నెలల లోపు)
-   - బ్యాంక్ పాస్‌బుక్ / స్టేట్‌మెంట్
-   - ఆధార్ కార్డ్
-
-3. **పుట్టిన తేదీ రుజువు (DOB)**:
-   - జనన ధృవీకరణ పత్రం లేదా 10వ తరగతి మార్కుల జాబితా
-
-💡 *చిట్కా: మీ మొబైల్ నంబర్ ఆధార్‌తో లింక్ అయి ఉంటే, మీరు 10 నిమిషాల్లో ఉచితంగా e-PAN పొందవచ్చు!*""",
+1. **గుర్తింపు రుజువు (POI)**: ఆధార్ కార్డ్, పాస్‌పోర్ట్, ఓటరు కార్డు లేదా డ్రైవింగ్ లైసెన్స్.
+2. **చిరునామా రుజువు (POA)**: 3 నెలల లోపు విద్యుత్/నీటి బిల్లు, బ్యాంక్ పాస్‌బుక్ లేదా ఆధార్.
+3. **పుట్టిన తేదీ రుజువు (DOB)**: జనన ధృవీకరణ పత్రం లేదా 10వ తరగతి మార్కుల జాబితా.""",
             "source": "ఆదాయపు పన్ను శాఖ (NSDL)",
+            "portal_url": "https://www.onlineservices.nsdl.com/paam/endUserRegisterContact.html",
             "suggested_actions": [
                 {"label": "పాన్ కార్డ్ వివరాలు", "action": "/services/pan-card"},
             ],
         },
         "hi": {
-            "answer": """### 📄 पैन कार्ड (PAN Card) हेतु आवश्यक दस्तावेज़
+            "answer": """### पैन कार्ड (PAN Card) हेतु आवश्यक दस्तावेज़
 
 नए पैन कार्ड के आवेदन के लिए निम्नलिखित दस्तावेजों की आवश्यकता होती है:
 
-1. **पहचान का प्रमाण**:
-   - आधार कार्ड (त्वरित पेपरलेस ई-केवाईसी हेतु सर्वोत्तम)
-   - पासपोर्ट, मतदाता पहचान पत्र या ड्राइविंग लाइसेंस
-
-2. **पते का प्रमाण**:
-   - बिजली या पानी का बिल (3 माह से अधिक पुराना न हो)
-   - बैंक पासबुक या बैंक स्टेटमेंट
-   - आधार कार्ड
-
-3. **जन्म तिथि का प्रमाण**:
-   - जन्म प्रमाण पत्र या 10वीं की अंकतालिका (मार्कशीट)
-
-💡 *सलाह: यदि आपका मोबाइल नंबर आधार से लिंक है, तो आप 10 मिनट में तत्काल निःशुल्क e-PAN प्राप्त कर सकते हैं!*""",
+1. **पहचान का प्रमाण**: आधार कार्ड, पासपोर्ट, मतदाता पहचान पत्र या ड्राइविंग लाइसेंस।
+2. **पते का प्रमाण**: बिजली या पानी का बिल (3 माह से अधिक पुराना न हो), बैंक पासबुक या आधार।
+3. **जन्म तिथि का प्रमाण**: जन्म प्रमाण पत्र या 10वीं की अंकतालिका।""",
             "source": "आयकर विभाग (NSDL/UTIITSL)",
+            "portal_url": "https://www.onlineservices.nsdl.com/paam/endUserRegisterContact.html",
             "suggested_actions": [
                 {"label": "पैन कार्ड गाइड देखें", "action": "/services/pan-card"},
                 {"label": "आधिकारिक पोर्टल", "link": "https://www.onlineservices.nsdl.com/paam/endUserRegisterContact.html"},
@@ -117,22 +108,17 @@ To apply for a fresh PAN Card online or offline, you need:
     },
     "aadhaar": {
         "en": {
-            "answer": """### 🆔 How to Update Aadhaar Card Address & Details
-
-You can update your Aadhaar address online, while mobile number and biometrics require an in-person visit:
+            "answer": """### How to Update Aadhaar Card Address & Details
 
 1. **Online Address Update**:
    - Visit **myAadhaar.uidai.gov.in** and log in via Aadhaar OTP.
-   - Select **'Update Address in Aadhaar'**.
-   - Upload any valid address proof (Utility bill, Bank statement, Rent agreement, or Passport).
-   - Pay the statutory fee of **₹50**. Note down the **URN** (Update Request Number).
-   - Processing time: 5 to 15 days.
+   - Select **Update Address in Aadhaar** and upload valid address proof.
+   - Pay the statutory fee of **₹50** and note down the **URN**.
 
 2. **Mobile Number / Biometric Update**:
-   - Mandatory in-person visit to an authorized **Aadhaar Seva Kendra (ASK)**.
-   - No documents needed for mobile update, only biometric fingerprint/iris scan!
-   - Statutory fee: ₹50 for demographic, ₹100 for biometric.""",
+   - Requires an in-person visit to an authorized **Aadhaar Seva Kendra (ASK)**.""",
             "source": "Unique Identification Authority of India (UIDAI)",
+            "portal_url": "https://myaadhaar.uidai.gov.in/",
             "suggested_actions": [
                 {"label": "Aadhaar Details Guide", "action": "/services/aadhaar-update"},
                 {"label": "Find Nearby Aadhaar Centers", "action": "/centers"},
@@ -140,50 +126,33 @@ You can update your Aadhaar address online, while mobile number and biometrics r
             ],
         },
         "ta": {
-            "answer": """### 🆔 ஆதார் முகவரி மற்றும் விவரங்களை எவ்வாறு மாற்றுவது?
+            "answer": """### ஆதார் முகவரி மற்றும் விவரங்களை எவ்வாறு மாற்றுவது?
 
-1. **இணையவழி முகவரி மாற்றம்**:
-   - **myAadhaar.uidai.gov.in** தளத்திற்கு சென்று OTP மூலம் உள்நுழையவும்.
-   - 'Update Address' என்பதைத் தேர்ந்தெடுத்து புதிய முகவரியை உள்ளிடவும்.
-   - மின் கட்டணம், வங்கி புத்தகம் அல்லது வாடகை ஒப்பந்தத்தை பதிவேற்றவும்.
-   - அரசு கட்டணம் ₹50 செலுத்தவும். URN எண்ணை குறித்துக் கொள்ளவும்.
-
-2. **மொபைல் எண் / கைரேகை மாற்றம்**:
-   - இதற்கு அருகிலுள்ள **ஆதார் சேவை மையத்திற்கு** நேரில் செல்ல வேண்டும்.
-   - மொபைல் எண் மாற்ற எந்த ஆவணமும் தேவையில்லை; கைரேகை பதிவு போதுமானது!""",
-            "source": "இந்திய தனித்துவ அடையாள ஆணையம் (UIDAI)",
+1. **இணையவழி முகவரி மாற்றம்**: **myAadhaar.uidai.gov.in** தளத்தில் OTP மூலம் உள்நுழைந்து முகவரி சான்றைப் பதிவேற்றி ₹50 கட்டணம் செலுத்தவும்.
+2. **மொபைல் எண் / கைரேகை மாற்றம்**: அருகிலுள்ள **ஆதார் சேவை மையத்திற்கு (ASK)** நேரில் செல்ல வேண்டும்.""",
+            "source": "UIDAI",
+            "portal_url": "https://myaadhaar.uidai.gov.in/",
             "suggested_actions": [
                 {"label": "ஆதார் வழிகாட்டி", "action": "/services/aadhaar-update"},
                 {"label": "அருகிலுள்ள மையம்", "action": "/centers"},
             ],
         },
         "te": {
-            "answer": """### 🆔 ఆధార్ చిరునామా & వివరాలను ఎలా అప్‌డేట్ చేయాలి?
+            "answer": """### ఆధార్ చిరునామా & వివరాలను ఎలా అప్‌డేట్ చేయాలి?
 
-1. **ఆన్‌లైన్ చిరునామా అప్‌డేట్**:
-   - **myAadhaar.uidai.gov.in** వెబ్‌సైట్‌ను సందర్శించి OTP ద్వారా లాగిన్ అవ్వండి.
-   - 'Update Address' ఎంచుకుని అవసరమైన పత్రాన్ని (విద్యుత్ బిల్లు లేదా బ్యాంక్ పాస్‌బుక్) అప్‌లోడ్ చేయండి.
-   - ₹50 ఫీజు చెల్లించండి. URN నంబర్ ద్వారా స్టేటస్ ట్రాక్ చేయవచ్చు.
-
-2. **మొబైల్ నంబర్ మరియు బయోమెట్రిక్ మార్పు**:
-   - సమీపంలోని ఆధార్ సేవా కేంద్రానికి వ్యక్తిగతంగా వెళ్లాలి. ఎలాంటి పత్రాలు అవసరం లేదు.""",
-            "source": "UIDAI అధికారిక పోర్టల్",
-            "suggested_actions": [
-                {"label": "ఆధార్ సేవా కేంద్రాలు", "action": "/centers"},
-            ],
+1. **ఆన్‌లైన్ చిరునామా అప్‌డేట్**: **myAadhaar.uidai.gov.in** లో OTP ద్వారా లాగిన్ అయి ₹50 చెల్లించండి.
+2. **మొబైల్ నంబర్ / బయోమెట్రిక్ మార్పు**: సమీపంలోని ఆధార్ సేవా కేంద్రానికి వ్యక్తిగతంగా వెళ్లాలి.""",
+            "source": "UIDAI",
+            "portal_url": "https://myaadhaar.uidai.gov.in/",
+            "suggested_actions": [{"label": "ఆధార్ సేవా కేంద్రాలు", "action": "/centers"}],
         },
         "hi": {
-            "answer": """### 🆔 आधार कार्ड में पता और विवरण कैसे अपडेट करें?
+            "answer": """### आधार कार्ड में पता और विवरण कैसे अपडेट करें?
 
-1. **ऑनलाइन पता सुधार**:
-   - **myAadhaar.uidai.gov.in** पर जाएं और आधार OTP से लॉगिन करें।
-   - **'Update Address'** विकल्प चुनें और वैध निवास प्रमाण पत्र अपलोड करें।
-   - ₹50 का शुल्क भुगतान करें और **URN** नोट करें।
-   - 5 से 15 दिनों में पता अपडेट हो जाता है।
-
-2. **मोबाइल नंबर एवं बायोमेट्रिक बदलाव**:
-   - इसके लिए निकटतम **आधार सेवा केंद्र (ASK)** पर व्यक्तिगत रूप से जाना अनिवार्य है। मोबाइल नंबर अपडेट के लिए किसी दस्तावेज़ की आवश्यकता नहीं है।""",
-            "source": "भारतीय विशिष्ट पहचान प्राधिकरण (UIDAI)",
+1. **ऑनलाइन पता सुधार**: **myAadhaar.uidai.gov.in** पर OTP से लॉगिन कर वैध पता प्रमाण अपलोड करें और ₹50 शुल्क जमा करें।
+2. **मोबाइल नंबर एवं बायोमेट्रिक बदलाव**: निकटतम **आधार सेवा केंद्र (ASK)** पर व्यक्तिगत रूप से जाना अनिवार्य है।""",
+            "source": "UIDAI",
+            "portal_url": "https://myaadhaar.uidai.gov.in/",
             "suggested_actions": [
                 {"label": "आधार विवरण देखें", "action": "/services/aadhaar-update"},
                 {"label": "नजदीकी आधार केंद्र खोजें", "action": "/centers"},
@@ -192,59 +161,40 @@ You can update your Aadhaar address online, while mobile number and biometrics r
     },
     "voter": {
         "en": {
-            "answer": """### 🗳️ How to Apply for Voter ID (EPIC)
+            "answer": """### How to Apply for Voter ID (EPIC)
 
-Any Indian citizen aged 18 or above can register on the National Voters' Service Portal:
-
-1. **Portal**: Visit **voters.eci.gov.in** or use the *Voter Helpline App*.
-2. **Form**: Fill **Form 6** for a new voter registration (or **Form 8** for shifting/corrections).
-3. **Required Uploads**:
-   - Recent passport-size photograph.
-   - Proof of Age (Aadhaar, Birth Certificate, 10th marksheet).
-   - Proof of Residence (Utility bill, Ration card, Bank passbook).
-4. **Verification**: A local Booth Level Officer (BLO) will physically inspect your residence.
-5. **Card Delivery**: Once approved, your personalized PVC Voter ID is sent via Speed Post, and you can download digital e-EPIC immediately.
-6. **Fee**: 100% Free of charge!""",
+1. Visit **voters.eci.gov.in** and submit **Form 6** (new enrolment) or **Form 8** (correction/transfer).
+2. Upload passport photo, proof of age, and proof of ordinary residence.
+3. Fee: **100% Free of charge**.""",
             "source": "Election Commission of India (ECI)",
+            "portal_url": "https://voters.eci.gov.in/",
             "suggested_actions": [
                 {"label": "View Voter ID Guide", "action": "/services/voter-id"},
                 {"label": "ECI Voters Portal", "link": "https://voters.eci.gov.in/"},
             ],
         },
         "ta": {
-            "answer": """### 🗳️ வாக்காளர் அடையாள அட்டைக்கு (Voter ID) எவ்வாறு விண்ணப்பிப்பது?
+            "answer": """### வாக்காளர் அடையாள அட்டைக்கு (Voter ID) எவ்வாறு விண்ணப்பிப்பது?
 
-18 வயது நிரம்பிய எந்தவொரு இந்தியக் குடிமகனும் இலவசமாக விண்ணப்பிக்கலாம்:
-
-1. **இணையதளம்**: **voters.eci.gov.in** தளத்திற்குச் செல்லவும்.
-2. **படிவம் 6 (Form 6)** பூர்த்தி செய்து புகைப்படத்தை பதிவேற்றவும்.
-3. **தேவையான ஆவணங்கள்**: வயது சான்று (ஆதார் / பிறப்புச் சான்றிதழ்) மற்றும் முகவரி சான்று.
-4. கிராம/நகர நிலை அதிகாரி (BLO) சரிபார்த்த பின் உங்கள் வீட்டிற்கே புதிய வாக்காளர் அட்டை தபாலில் வரும்.
-5. **கட்டணம்**: முற்றிலும் இலவசம்!""",
+**voters.eci.gov.in** தளத்தில் **படிவம் 6 (Form 6)** பூர்த்தி செய்து வயது மற்றும் முகவரி சான்றுகளைப் பதிவேற்றவும். கட்டணம் முற்றிலும் இலவசம்.""",
             "source": "இந்திய தேர்தல் ஆணையம் (ECI)",
-            "suggested_actions": [
-                {"label": "வாக்காளர் சேவை வழிகாட்டி", "action": "/services/voter-id"},
-            ],
+            "portal_url": "https://voters.eci.gov.in/",
+            "suggested_actions": [{"label": "வாக்காளர் சேவை வழிகாட்டி", "action": "/services/voter-id"}],
         },
         "te": {
-            "answer": """### 🗳️ ఓటరు గుర్తింపు కార్డు (Voter ID) దరఖాస్తు విధానం
+            "answer": """### ఓటరు గుర్తింపు కార్డు (Voter ID) దరఖాస్తు విధానం
 
-18 సంవత్సరాలు నిండిన ప్రతి పౌరుడు ఉచితంగా దరఖాస్తు చేసుకోవచ్చు:
-1. **voters.eci.gov.in** పోర్టల్ ద్వారా **Form 6** పూరించండి.
-2. ఫోటో, పుట్టిన తేదీ మరియు నివాస ధృవీకరణ పత్రాలను జతచేయండి.
-3. BLO క్షేత్రస్థాయి విచారణ అనంతరం స్పీడ్ పోస్ట్ ద్వారా ఉచితంగా PVC ఓటరు కార్డ్ వస్తుంది.""",
+**voters.eci.gov.in** పోర్టల్ ద్వారా **Form 6** పూరించి ఫోటో, వయసు మరియు నివాస పత్రాలను అప్‌లోడ్ చేయండి. ఇది పూర్తిగా ఉచితం.""",
             "source": "భారత ఎన్నికల సంఘం (ECI)",
+            "portal_url": "https://voters.eci.gov.in/",
             "suggested_actions": [{"label": "ఓటర్ ఐడి వివరాలు", "action": "/services/voter-id"}],
         },
         "hi": {
-            "answer": """### 🗳️ मतदाता पहचान पत्र (Voter ID) हेतु आवेदन कैसे करें?
+            "answer": """### मतदाता पहचान पत्र (Voter ID) हेतु आवेदन कैसे करें?
 
-18 वर्ष या उससे अधिक आयु का कोई भी भारतीय नागरिक निशुल्क आवेदन कर सकता है:
-1. **पोर्टल**: **voters.eci.gov.in** पर जाएं।
-2. नए मतदाता हेतु **प्रारूप 6 (Form 6)** भरें।
-3. रंगीन फोटो, आयु प्रमाण (आधार/जन्म प्रमाण पत्र) और निवास प्रमाण अपलोड करें।
-4. बीएलओ (BLO) द्वारा सत्यापन के पश्चात स्पीड पोस्ट से निशुल्क वोटर कार्ड घर भेजा जाता है।""",
+**voters.eci.gov.in** पर जाकर **प्रारूप 6 (Form 6)** भरें तथा आयु व निवास प्रमाण अपलोड करें। यह सेवा पूर्णतः निःशुल्क है।""",
             "source": "भारत निर्वाचन आयोग (ECI)",
+            "portal_url": "https://voters.eci.gov.in/",
             "suggested_actions": [
                 {"label": "वोटर आईडी गाइड", "action": "/services/voter-id"},
                 {"label": "ECI पोर्टल", "link": "https://voters.eci.gov.in/"},
@@ -253,55 +203,40 @@ Any Indian citizen aged 18 or above can register on the National Voters' Service
     },
     "passport": {
         "en": {
-            "answer": """### 🛂 Indian Passport Application Procedure & Fees
+            "answer": """### Indian Passport Application Procedure & Fees
 
-Passports are processed under the Ministry of External Affairs:
-
-1. **Online Form**: Register on **passportindia.gov.in** and fill the online application.
-2. **Standard Fees**:
-   - Fresh 36-page booklet (10-year validity): **₹1,500**
-   - 60-page jumbo booklet: **₹2,000**
-   - Tatkaal fast-track scheme: Additional **₹2,000**
-3. **Appointment**: Pay fee online and schedule slot at your nearest **Passport Seva Kendra (PSK)** or Post Office PSK.
-4. **Mandatory Documents**:
-   - Proof of Present Address (Aadhaar, Bank Passbook, or Utility bill).
-   - Proof of Date of Birth (Birth certificate, 10th marksheet, or Aadhaar).
-   - Non-ECR proof (Matriculation certificate / Degree) for hassle-free international travel.
-5. **Physical Visit**: Bring original documents for biometric capture & photo at the PSK.""",
+1. Register and fill the online application on **passportindia.gov.in**.
+2. Statutory fees: Normal 36-page **₹1,500**, 60-page **₹2,000**, Tatkaal **+₹2,000**.
+3. Book a slot and bring original address, DOB, and Non-ECR proofs to your **Passport Seva Kendra (PSK)**.""",
             "source": "Ministry of External Affairs (Passport Seva)",
+            "portal_url": "https://www.passportindia.gov.in/",
             "suggested_actions": [
                 {"label": "View Passport Guide", "action": "/services/passport"},
                 {"label": "Passport Seva Portal", "link": "https://www.passportindia.gov.in/"},
             ],
         },
         "ta": {
-            "answer": """### 🛂 இந்திய பாஸ்போர்ட் விண்ணப்பம் மற்றும் கட்டண விவரங்கள்
+            "answer": """### இந்திய பாஸ்போர்ட் விண்ணப்பம் மற்றும் கட்டணம்
 
-1. **இணையதள பதிவு**: **passportindia.gov.in** தளத்தில் பதிவு செய்து விண்ணப்பத்தை நிரப்பவும்.
-2. **கட்டணம்**: சாதாரண பாஸ்போர்ட் (36 பக்கங்கள்): **₹1,500** | தட்கல்: கூடுதல் **₹2,000**.
-3. **தேவையான ஆவணங்கள்**: ஆதார் அட்டை, 10-ஆம் வகுப்பு சான்றிதழ் (Non-ECR), முகவரி சான்று.
-4. அருகிலுள்ள **பாஸ்போர்ட் சேவை கேந்திராவில் (PSK)** அசல் ஆவணங்களுடன் நேரில் சென்று கைரேகை பதிவு செய்ய வேண்டும்.""",
-            "source": "வெளியுறவு அமைச்சகம் (பாஸ்போர்ட் சேவா)",
+**passportindia.gov.in** தளத்தில் விண்ணப்பிக்கவும். சாதாரண பாஸ்போர்ட் கட்டணம் **₹1,500** (தட்கல் கூடுதல் ₹2,000). அசல் ஆவணங்களுடன் PSK மையத்திற்குச் செல்ல வேண்டும்.""",
+            "source": "வெளியுறவு அமைச்சகம்",
+            "portal_url": "https://www.passportindia.gov.in/",
             "suggested_actions": [{"label": "பாஸ்போர்ட் வழிகாட்டி", "action": "/services/passport"}],
         },
         "te": {
-            "answer": """### 🛂 భారత పాస్‌పోర్ట్ దరఖాస్తు & ఫీజు వివరాలు
+            "answer": """### భారత పాస్‌పోర్ట్ దరఖాస్తు & ఫీజు వివరాలు
 
-1. **passportindia.gov.in** లో దరఖాస్తు పూరించి ఆన్‌లైన్‌లో స్లాట్ బుక్ చేసుకోండి.
-2. సాధారణ పాస్‌పోర్ట్ ఫీజు: **₹1,500** (36 పేజీలు).
-3. అవసరమైన పత్రాలు: ఆధార్ కార్డ్, 10వ తరగతి సర్టిఫికెట్, అడ్రస్ ప్రూఫ్.
-4. ఒరిజినల్ పత్రాలతో పాస్‌పోర్ట్ సేవా కేంద్రం (PSK) ను సందర్శించండి.""",
+**passportindia.gov.in** లో దరఖాస్తు చేసి స్లాట్ బుక్ చేసుకోండి. సాధారణ పాస్‌పోర్ట్ ఫీజు **₹1,500**. ఒరిజినల్ పత్రాలతో PSK ను సందర్శించండి.""",
             "source": "విదేశీ వ్యవహారాల మంత్రిత్వ శాఖ",
+            "portal_url": "https://www.passportindia.gov.in/",
             "suggested_actions": [{"label": "పాస్‌పోర్ట్ వివరాలు", "action": "/services/passport"}],
         },
         "hi": {
-            "answer": """### 🛂 भारतीय पासपोर्ट आवेदन प्रक्रिया एवं शुल्क
+            "answer": """### भारतीय पासपोर्ट आवेदन प्रक्रिया एवं शुल्क
 
-1. **आवेदन**: **passportindia.gov.in** पर पंजीकरण कर ऑनलाइन फॉर्म भरें।
-2. **शुल्क**: सामान्य पासपोर्ट (36 पृष्ठ, 10 वर्ष): **₹1,500** | तत्काल योजना: अतिरिक्त **₹2,000**।
-3. **अनिवार्य दस्तावेज़**: आधार कार्ड, 10वीं की अंकतालिका (Non-ECR हेतु), वर्तमान पते का प्रमाण।
-4. ऑनलाइन फीस भुगतान के बाद नजदीकी **पासपोर्ट सेवा केंद्र (PSK)** में मूल दस्तावेजों के साथ जाएं।""",
-            "source": "विदेश मंत्रालय (पासपोर्ट सेवा)",
+**passportindia.gov.in** पर ऑनलाइन फॉर्म भरें। सामान्य शुल्क **₹1,500** (तत्काल अतिरिक्त ₹2,000) है। मूल दस्तावेजों के साथ नजदीकी **पासपोर्ट सेवा केंद्र (PSK)** जाएं।""",
+            "source": "विदेश मंत्रालय",
+            "portal_url": "https://www.passportindia.gov.in/",
             "suggested_actions": [
                 {"label": "पासपोर्ट गाइड देखें", "action": "/services/passport"},
                 {"label": "पासपोर्ट सेवा पोर्टल", "link": "https://www.passportindia.gov.in/"},
@@ -310,54 +245,57 @@ Passports are processed under the Ministry of External Affairs:
     },
     "centers": {
         "en": {
-            "answer": """### 📍 Finding Nearby Government Service Centers
+            "answer": """### Finding Nearby Government Service Centers
 
-You can access government services through certified civic touchpoints across India:
-
-- **Common Service Centres (CSC)**: Deliver central & state welfare services, PAN, Ayushman cards, and utility bill payments.
-- **Aadhaar Seva Kendras (ASK)**: Dedicated UIDAI centers for new enrolments, biometric scans, and photo/mobile updates.
-- **e-Sevai / Meeseva / Bangalore One**: State e-governance kiosks for revenue certificates (Income, Community, Nativity), land records, and municipal services.
-- **Passport Seva Kendras (PSK / POPSK)**: Specialized for passport issuance.
-
-👉 *Check out our interactive locator map to view addresses, phone numbers, working hours, and get turn-by-turn directions!*""",
+Use the interactive **Find Centers** locator to view addresses, hours, contact details, and directions for **Common Service Centres (CSC)**, **Aadhaar Seva Kendras (ASK)**, **Passport Seva Kendras (PSK)**, and **e-Sevai / Meeseva** kiosks.""",
             "source": "Digital India & State e-Governance Missions",
-            "suggested_actions": [
-                {"label": "Open Interactive Centers Map", "action": "/centers"},
-            ],
+            "portal_url": "https://services.india.gov.in",
+            "suggested_actions": [{"label": "Open Interactive Centers Map", "action": "/centers"}],
         },
         "ta": {
-            "answer": """### 📍 அருகிலுள்ள அரசு சேவை மையங்கள்
+            "answer": """### அருகிலுள்ள அரசு சேவை மையங்கள்
 
-உங்கள் அருகில் உள்ள அரசு மையங்களை எளிதாக அணுகலாம்:
-- **இ-சேவை மையங்கள் (e-Sevai)**: வருமான சான்றிதழ், சாதி சான்றிதழ், பட்டா சிட்டா பெற.
-- **ஆதார் சேவை மையங்கள் (ASK)**: புதிய ஆதார் மற்றும் கைரேகை திருத்தங்கள்.
-- **பாஸ்போர்ட் கேந்திரா (PSK)**: பாஸ்போர்ட் விண்ணப்ப சரிபார்ப்பு.
-
-வரைபடத்தில் உங்கள் அருகிலுள்ள மையங்களைக் காண எங்கள் 'Find Centers' பக்கத்தைப் பார்க்கவும்!""",
-            "source": "தமிழ்நாடு மின்னாளுமை முகமை (TNeGA)",
+இ-சேவை மையங்கள் (e-Sevai), ஆதார் சேவை மையங்கள் (ASK), மற்றும் பாஸ்போர்ட் மையங்களின் முகவரி மற்றும் தொலைபேசி எண்களைக் காண எங்கள் **Find Centers** பக்கத்தைப் பார்க்கவும்.""",
+            "source": "TNeGA / Digital India",
+            "portal_url": "https://services.india.gov.in",
             "suggested_actions": [{"label": "வரைபடத்தைக் காண்க", "action": "/centers"}],
         },
         "te": {
-            "answer": """### 📍 సమీప ప్రభుత్వ సేవా కేంద్రాలు
+            "answer": """### సమీప ప్రభుత్వ సేవా కేంద్రాలు
 
-- **మీసేవ కేంద్రాలు (Meeseva)**: కుల, ఆదాయ ధృవీకరణ పత్రాలు మరియు విద్యుత్ బిల్లుల చెల్లింపు.
-- **ఆధార్ సేవా కేంద్రాలు**: ఆధార్ నమోదు మరియు బయోమెట్రిక్ మార్పులు.
-- **కామన్ సర్వీస్ సెంటర్లు (CSC)**: అన్ని కేంద్ర ప్రభుత్వ పథకాలు.""",
-            "source": "ఇ-గవర్నెన్స్ సర్వీసెస్",
+మీసేవ (Meeseva), ఆధార్ సేవా కేంద్రాలు మరియు CSC కేంద్రాల వివరాల కోసం **Find Centers** మ్యాప్ ఉపయోగించండి.""",
+            "source": "Digital India",
+            "portal_url": "https://services.india.gov.in",
             "suggested_actions": [{"label": "కేంద్రాల మ్యాప్ చూడండి", "action": "/centers"}],
         },
         "hi": {
-            "answer": """### 📍 नजदीकी सरकारी सेवा केंद्र खोजें
+            "answer": """### नजदीकी सरकारी सेवा केंद्र खोजें
 
-- **कॉमन सर्विस सेंटर (CSC)**: केंद्र एवं राज्य की सभी डिजिटल योजनाएं।
-- **आधार सेवा केंद्र (ASK)**: नया आधार, बायोमेट्रिक व मोबाइल नंबर अपडेट।
-- **तहसील / ई-मित्र / ई-डिस्ट्रिक्ट केंद्र**: आय, जाति, मूल निवास प्रमाण पत्र।
-
-नजदीकी केंद्र का पता व फोन नंबर देखने के लिए हमारे मैप टूल का उपयोग करें!""",
-            "source": "डिजिटल इंडिया मिशन",
+CSC, आधार सेवा केंद्र (ASK) और राज्य ई-डिस्ट्रिक्ट केंद्रों के पते व समय देखने के लिए **Find Centers** मानचित्र का उपयोग करें।""",
+            "source": "Digital India",
+            "portal_url": "https://services.india.gov.in",
             "suggested_actions": [{"label": "मानचित्र पर केंद्र खोजें", "action": "/centers"}],
         },
     },
+}
+
+UNMATCHED_RESPONSES: Dict[str, str] = {
+    "en": (
+        "I could not find an exact match in the verified civic knowledge base for that query. "
+        "Please browse the **Services Directory** or search by service name (e.g., PAN Card, Aadhaar, Passport, Birth Certificate, Income Certificate, Driving License, Ration Card, PM-JAY)."
+    ),
+    "ta": (
+        "உங்கள் கேள்விக்கு பொருத்தமான பதிவு உடனடியாகக் கிடைக்கவில்லை. "
+        "**Services Directory** பக்கத்தில் சேவை பெயரைத் தேடவும் (PAN, Aadhaar, Passport, Birth Certificate, Income Certificate)."
+    ),
+    "te": (
+        "మీ ప్రశ్నకు సరిపోయే ఖచ్చితమైన సమాచారం దొరకలేదు. "
+        "దయచేసి **Services Directory** లో సేవ పేరు ద్వారా శోధించండి."
+    ),
+    "hi": (
+        "इस प्रश्न के लिए सत्यापित डेटाबेस में सटीक मिलान नहीं मिला। "
+        "कृपया **Services Directory** में सेवा के नाम से खोजें (जैसे PAN Card, Aadhaar, Passport, Birth Certificate, Income Certificate)।"
+    ),
 }
 
 LANGUAGE_DISCLAIMERS = {
@@ -367,6 +305,11 @@ LANGUAGE_DISCLAIMERS = {
     "hi": "कृपया आधिकारिक सरकारी पोर्टल पर वर्तमान आवश्यकताओं का सत्यापन करें। यह एआई मार्गदर्शन केवल सहायता हेतु है, कानूनी रूप से बाध्यकारी नहीं।",
 }
 
+_STOPWORDS = {
+    "the", "for", "and", "how", "what", "are", "can", "you", "need", "needed",
+    "required", "with", "from", "this", "that", "where", "apply", "get",
+}
+
 
 class AIService:
     def __init__(self, db: AsyncSession):
@@ -374,126 +317,189 @@ class AIService:
         self.chat_repo = ChatRepository(db)
         self.service_repo = ServiceRepository(db)
         self.doc_repo = DocumentRepository(db)
+        self.center_repo = CenterRepository(db)
 
-    def _detect_topic(self, text: str) -> str:
+    def _detect_topic(self, text: str) -> Optional[str]:
         lower = text.lower()
-        if any(w in lower for w in ["pan", "பான்", "పాన్", "पैन", "tax", "income tax"]):
+        if any(w in lower for w in ["pan", "பான்", "పాన్", "पैन", "form 49a", "income tax"]):
             return "pan"
-        elif any(w in lower for w in ["aadhaar", "aadhar", "uidai", "ஆதார்", "ఆధార్", "आधार", "biometric"]):
+        if any(w in lower for w in ["aadhaar", "aadhar", "uidai", "ஆதார்", "ఆధార్", "आधार", "biometric"]):
             return "aadhaar"
-        elif any(w in lower for w in ["voter", "epic", "election", "வாக்காளர்", "ఓటర్", "मतदाता", "वोटर"]):
+        if any(w in lower for w in ["voter", "epic", "election", "வாக்காளர்", "ఓటర్", "मतदाता", "वोटर"]):
             return "voter"
-        elif any(w in lower for w in ["passport", "psk", "visa", "travel", "பாஸ்போர்ட்", "పాస్‌పోర్ట్", "पासपोर्ट"]):
+        if any(w in lower for w in ["passport", "psk", "tatkaal", "பாஸ்போர்ட்", "పాస్‌పోర్ట్", "पासपोर्ट"]):
             return "passport"
-        elif any(w in lower for w in ["center", "csc", "esevai", "meeseva", "மையம்", "కేంద్రం", "केंद्र", "kendra"]):
+        if any(w in lower for w in ["center", "centre", "csc", "esevai", "meeseva", "மையம்", "కేంద్రం", "केंद्र", "kendra", "nearby"]):
             return "centers"
-        return "pan"
+        return None
 
-    async def _query_database_context(self, user_query: str) -> List[Dict[str, Any]]:
-        """Retrieve relevant services and document requirements from DB for RAG grounding."""
-        # Simple token matching
-        tokens = [t for t in re.split(r"\W+", user_query.lower()) if len(t) > 2]
-        matched_services = []
-        for t in tokens[:4]:
-            results = await self.service_repo.search(query=t, limit=3)
-            for s in results:
-                if not any(item["id"] == s.id for item in matched_services):
-                    matched_services.append({
-                        "id": s.id,
-                        "title": s.title,
-                        "category": s.category,
-                        "required_documents": s.required_documents,
-                        "eligibility": s.eligibility,
-                        "fee": s.fee,
-                        "processing_time": s.processing_time,
-                        "portal": s.official_portal_url,
-                        "portal_name": s.official_portal_name,
-                    })
-
-        return matched_services
-
-    async def _call_openai(
-        self,
-        user_query: str,
-        language: str,
-        db_context: List[Dict[str, Any]],
-        conversation_history: List[Any],
-    ) -> Optional[str]:
-        if not settings.OPENAI_API_KEY:
-            return None
-
-        system_prompt = f"""You are the official AI Civic Assistant for the Government of India e-Governance Assistance System.
-Your job is to provide clear, grounded, and accurate civic document and government service guidance.
-
-STRICT RULES:
-1. Language: You MUST answer entirely in the citizen's selected language: '{language}' (en=English, ta=Tamil, te=Telugu, hi=Hindi).
-2. Grounding: Answer strictly using verified government facts. Never hallucinate or make up government rules, forms, or fees.
-3. Official Links: ONLY cite official government domains (*.gov.in, *.nic.in, *.eci.gov.in, *.uidai.gov.in, *.nsdl.com, *.parivahan.gov.in). Never invent fake URLs.
-4. Structure: Use clean Markdown with bullet points, bold headers, and numbered steps.
-5. Tone: Polite, transparent, helpful, and citizen-friendly.
-"""
-        context_str = "VERIFIED DATABASE INFORMATION:\n"
-        for idx, svc in enumerate(db_context, 1):
-            context_str += f"{idx}. Service: {svc['title']}\n"
-            context_str += f"   Category: {svc['category']}\n"
-            context_str += f"   Official Portal: {svc['portal_name']} ({svc['portal']})\n"
-            context_str += f"   Required Documents: {', '.join(svc['required_documents'])}\n"
-            context_str += f"   Fee: {svc['fee']}\n"
-            context_str += f"   Processing Time: {svc['processing_time']}\n"
-
-        messages = [
-            {"role": "system", "content": system_prompt + "\n" + context_str},
+    async def _query_database_context(self, user_query: str) -> Dict[str, Any]:
+        """Retrieve relevant services, documents, and centers in 3 bounded OR queries."""
+        raw_tokens = [
+            t for t in re.split(r"\W+", user_query.lower())
+            if len(t) > 2 and t not in _STOPWORDS
         ]
+        # Also run full phrase if short or non-ASCII script
+        search_terms = raw_tokens[:6]
+        if not search_terms and user_query.strip():
+            search_terms = [user_query.strip()[:64].lower()]
 
-        # Add recent conversation turns
-        for m in conversation_history[-4:]:
-            role = "user" if m.sender == "user" else "assistant"
-            messages.append({"role": role, "content": m.content})
+        if not search_terms:
+            return {"services": [], "documents": [], "centers": []}
 
-        messages.append({"role": "user", "content": user_query})
+        services = await self.service_repo.search(queries=search_terms, limit=20)
+        docs = await self.doc_repo.get_all(queries=search_terms, limit=20)
+        centers = await self.center_repo.get_all(queries=search_terms, limit=15)
 
-        try:
-            async with httpx.AsyncClient(timeout=settings.AI_TIMEOUT_SECONDS) as client:
-                response = await client.post(
-                    f"{settings.OPENAI_BASE_URL.rstrip('/')}/chat/completions",
-                    headers={
-                        "Authorization": f"Bearer {settings.OPENAI_API_KEY}",
-                        "Content-Type": "application/json",
-                    },
-                    json={
-                        "model": settings.OPENAI_MODEL,
-                        "messages": messages,
-                        "temperature": 0.2,
-                        "max_tokens": 1000,
-                    },
-                )
-                if response.status_code == 200:
-                    data = response.json()
-                    return data["choices"][0]["message"]["content"]
-                else:
-                    logger.warning(f"OpenAI call failed with status {response.status_code}: {response.text}")
-                    return None
-        except Exception as e:
-            logger.warning(f"AI Provider call encountered error or timeout: {e}")
+        def _score_text(primary: str, secondary: str = "") -> int:
+            p = primary.lower()
+            s = secondary.lower()
+            return sum((2 if term in p else 0) + (1 if term in s else 0) for term in search_terms)
+
+        ranked_services = sorted(
+            services,
+            key=lambda s: _score_text(
+                s.title, f"{s.code} {s.short_description} {s.full_description}"
+            ),
+            reverse=True,
+        )[:5]
+
+        ranked_docs = sorted(
+            docs,
+            key=lambda d: _score_text(d.name, f"{d.description} {d.instructions}"),
+            reverse=True,
+        )[:5]
+
+        ranked_centers = sorted(
+            centers,
+            key=lambda c: _score_text(f"{c.name} {c.city}", f"{c.address} {c.pincode}"),
+            reverse=True,
+        )[:4]
+
+        return {
+            "services": [
+                {
+                    "id": s.id,
+                    "title": s.title,
+                    "category": s.category,
+                    "eligibility": s.eligibility or [],
+                    "required_documents": s.required_documents or [],
+                    "steps": [f"{st.step_number}. {st.title}: {st.description}" for st in (s.steps or [])],
+                    "fee": s.fee,
+                    "processing_time": s.processing_time,
+                    "portal": s.official_portal_url,
+                    "portal_name": s.official_portal_name,
+                }
+                for s in ranked_services
+            ],
+            "documents": [
+                {
+                    "id": d.id,
+                    "name": d.name,
+                    "category": d.category,
+                    "acceptable_proofs": d.acceptable_proofs or [],
+                    "instructions": d.instructions,
+                }
+                for d in ranked_docs
+            ],
+            "centers": [
+                {
+                    "id": c.id,
+                    "name": c.name,
+                    "type": c.type,
+                    "city": c.city,
+                    "state": c.state,
+                    "opening_hours": c.opening_hours,
+                }
+                for c in ranked_centers
+            ],
+        }
+
+    def _build_grounded_system_prompt(self, language: str, db_context: Dict[str, Any]) -> str:
+        system_prompt = (
+            "You are the official AI Civic Assistant for the Indian e-Governance Assistance System.\n"
+            f"Respond strictly in language '{language}' (en=English, ta=Tamil, te=Telugu, hi=Hindi).\n"
+            "Ground your answer strictly in the VERIFIED DATABASE INFORMATION provided below. "
+            "Do not invent government schemes, eligibility rules, statutory fees, processing times, or unofficial URLs. "
+            "If the verified database context does not contain reliable information to answer the user's request, "
+            "state that clearly and advise checking https://services.india.gov.in or the official Services Directory."
+        )
+
+        sections = ["VERIFIED DATABASE INFORMATION:"]
+        if not db_context["services"] and not db_context["documents"] and not db_context["centers"]:
+            sections.append("No matching service, document, or center records were retrieved for this query.")
+
+        for idx, svc in enumerate(db_context["services"], 1):
+            sections.append(
+                f"{idx}. Service: {svc['title']} ({svc['category']})\n"
+                f"   Portal: {svc['portal_name']} ({svc['portal']})\n"
+                f"   Fee: {svc['fee']} | Processing: {svc['processing_time']}\n"
+                f"   Eligibility: {'; '.join(svc['eligibility'])}\n"
+                f"   Required Docs: {', '.join(svc['required_documents'])}\n"
+                f"   Steps: {' | '.join(svc['steps'][:5])}"
+            )
+        for doc in db_context["documents"]:
+            sections.append(
+                f"Document: {doc['name']} ({doc['category']}) — Proofs: {', '.join(doc['acceptable_proofs'])} "
+                f"| Instructions: {doc['instructions']}"
+            )
+        for ctr in db_context["centers"]:
+            sections.append(
+                f"Center: {ctr['name']} ({ctr['type']}, {ctr['city']}, {ctr['state']}) — Hours: {ctr['opening_hours']}"
+            )
+
+        return system_prompt + "\n\n" + "\n".join(sections)
+
+    def _format_db_fallback_answer(self, db_context: Dict[str, Any], language: str) -> Optional[Dict[str, Any]]:
+        services = db_context.get("services") or []
+        if not services:
             return None
+        svc = services[0]
+        docs_list = "\n".join(f"- {d}" for d in svc["required_documents"]) or "- Refer to official portal"
+        steps_list = "\n".join(svc["steps"][:5]) or "1. Visit the official government portal."
+        answer = (
+            f"### {svc['title']}\n\n"
+            f"- **Official Portal**: {svc['portal_name']} ({svc['portal']})\n"
+            f"- **Statutory Fee**: {svc['fee']}\n"
+            f"- **Processing Time**: {svc['processing_time']}\n\n"
+            f"**Required Documents:**\n{docs_list}\n\n"
+            f"**Application Steps:**\n{steps_list}"
+        )
+        return {
+            "answer": answer,
+            "source": svc["portal_name"],
+            "sources": [{"title": svc["title"], "url": svc["portal"], "portal": svc["portal_name"]}],
+            "suggested_actions": [
+                SuggestedAction(label=f"View {svc['title']}", action=f"/services/{svc['id']}"),
+                SuggestedAction(label="Official Portal", link=svc["portal"]),
+            ],
+        }
 
     async def process_chat(
         self,
         request: ChatbotMessageRequest,
         current_user: Optional[User] = None,
+        header_session_id: Optional[str] = None,
     ) -> ChatbotMessageResponse:
         user_text = (request.message or request.query or "").strip()
         language = request.language or "en"
         disclaimer = LANGUAGE_DISCLAIMERS.get(language, LANGUAGE_DISCLAIMERS["en"])
 
-        # 1. Get or create conversation session
+        raw_session_id = request.session_id or header_session_id
+        if current_user is None and not raw_session_id and not request.conversation_id:
+            raw_session_id = f"sess_{secrets.token_urlsafe(24)}"
+        guest_session_hash = hash_token_value(raw_session_id) if (current_user is None and raw_session_id) else None
+
         conv = await self.chat_repo.get_or_create_conversation(
             conversation_id=request.conversation_id,
             user_id=current_user.id if current_user else None,
+            guest_session_hash=guest_session_hash,
             language=language,
         )
 
-        # 2. Record User Message
+        # Fetch prior history BEFORE adding current user turn to avoid duplicating prompt in LLM call
+        prior_history = await self.chat_repo.get_conversation_messages(conv.id, limit=6)
+
         await self.chat_repo.add_message(
             conversation_id=conv.id,
             sender="user",
@@ -501,53 +507,96 @@ STRICT RULES:
             language=language,
         )
 
-        # 3. Retrieve DB context
         db_context = await self._query_database_context(user_text)
 
-        # 4. Get conversation history
-        history = await self.chat_repo.get_conversation_messages(conv.id, limit=6)
-
-        # 5. Attempt LLM generation
-        answer = await self._call_openai(user_text, language, db_context, history)
-
+        answer: str
         sources: List[Any] = []
         suggested_actions: List[SuggestedAction] = []
         source_label: Optional[str] = None
+        provider_used: Optional[str] = None
+        key_slot_used: Optional[str] = None
+        model_used: Optional[str] = None
+        fallback_used = False
 
-        if answer:
-            # LLM answered successfully
-            for item in db_context:
+        if ai_provider_manager.has_configured_provider():
+            system_prompt = self._build_grounded_system_prompt(language, db_context)
+            try:
+                ai_result: AICompletionResult = await ai_provider_manager.generate_grounded_reply(
+                    system_prompt=system_prompt,
+                    prior_history=prior_history,
+                    user_query=user_text,
+                )
+            except AINonRetryableRequestError as exc:
+                await self.db.rollback()
+                raise HTTPException(
+                    status_code=status.HTTP_502_BAD_GATEWAY,
+                    detail="AI guidance request could not be processed. Please rephrase your question cleanly.",
+                ) from exc
+            except AIAllProvidersFailedError as exc:
+                await self.db.rollback()
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail=(
+                        "AI assistance providers (Gemini Key 1, Gemini Key 2, Grok) are temporarily unavailable. "
+                        "Please browse the verified Services Directory or try again shortly."
+                    ),
+                ) from exc
+
+            answer = ai_result.content
+            provider_used = ai_result.provider
+            key_slot_used = ai_result.key_slot
+            model_used = ai_result.model
+            fallback_used = ai_result.fallback_used
+
+            for item in db_context["services"]:
                 sources.append({
                     "title": item["title"],
                     "url": item["portal"],
                     "portal": item["portal_name"],
                 })
                 suggested_actions.append(
-                    SuggestedAction(
-                        label=f"View {item['title']}",
-                        action=f"/services/{item['id']}",
-                    )
+                    SuggestedAction(label=f"View {item['title']}", action=f"/services/{item['id']}")
                 )
-            source_label = db_context[0]["portal_name"] if db_context else "Digital India e-Gov Portal"
+            if not sources:
+                sources = [{"title": "Digital India Services Directory", "url": "https://services.india.gov.in"}]
+                suggested_actions = [
+                    SuggestedAction(label="Browse Services Directory", action="/services"),
+                ]
+            source_label = (
+                db_context["services"][0]["portal_name"]
+                if db_context["services"]
+                else "Digital India e-Gov Portal"
+            )
         else:
-            # Fallback to verified civic engine
+            provider_used = "verified_knowledge_base"
             topic_key = self._detect_topic(user_text)
-            topic_data = VERIFIED_KNOWLEDGE_BASE.get(topic_key, VERIFIED_KNOWLEDGE_BASE["pan"])
-            lang_data = topic_data.get(language, topic_data["en"])
-
-            answer = lang_data["answer"]
-            source_label = lang_data["source"]
-            sources = [{"title": source_label, "url": "https://services.india.gov.in"}]
-            suggested_actions = [
-                SuggestedAction(
-                    label=sa["label"],
-                    link=sa.get("link"),
-                    action=sa.get("action"),
+            if topic_key and topic_key in VERIFIED_KNOWLEDGE_BASE:
+                lang_data = VERIFIED_KNOWLEDGE_BASE[topic_key].get(
+                    language, VERIFIED_KNOWLEDGE_BASE[topic_key]["en"]
                 )
-                for sa in lang_data.get("suggested_actions", [])
-            ]
+                answer = lang_data["answer"]
+                source_label = lang_data["source"]
+                sources = [{"title": source_label, "url": lang_data.get("portal_url", "https://services.india.gov.in")}]
+                suggested_actions = [
+                    SuggestedAction(label=sa["label"], link=sa.get("link"), action=sa.get("action"))
+                    for sa in lang_data.get("suggested_actions", [])
+                ]
+            else:
+                db_match = self._format_db_fallback_answer(db_context, language)
+                if db_match:
+                    answer = db_match["answer"]
+                    source_label = db_match["source"]
+                    sources = db_match["sources"]
+                    suggested_actions = db_match["suggested_actions"]
+                else:
+                    answer = UNMATCHED_RESPONSES.get(language, UNMATCHED_RESPONSES["en"])
+                    source_label = "Digital India Services Directory"
+                    sources = [{"title": source_label, "url": "https://services.india.gov.in"}]
+                    suggested_actions = [
+                        SuggestedAction(label="Browse Services Directory", action="/services"),
+                        SuggestedAction(label="Find Nearby Centers", action="/centers"),
+                    ]
 
-        # 6. Record Assistant Message in DB
         await self.chat_repo.add_message(
             conversation_id=conv.id,
             sender="assistant",
@@ -557,6 +606,7 @@ STRICT RULES:
             suggested_actions=[sa.model_dump() for sa in suggested_actions],
             disclaimer=disclaimer,
         )
+        await self.db.commit()
 
         return ChatbotMessageResponse(
             answer=answer,
@@ -564,6 +614,83 @@ STRICT RULES:
             sources=sources,
             disclaimer=disclaimer,
             conversation_id=conv.id,
+            session_id=raw_session_id if current_user is None else None,
             suggested_actions=suggested_actions,
             source=source_label,
+            provider_used=provider_used,
+            key_slot_used=key_slot_used,
+            model_used=model_used,
+            fallback_used=fallback_used,
         )
+
+    async def list_conversations(self, current_user: User) -> List[ChatConversationDetail]:
+        convs = await self.chat_repo.list_user_conversations(current_user.id)
+        return [
+            ChatConversationDetail(
+                id=c.id,
+                language=c.language,
+                created_at=c.created_at,
+                updated_at=c.updated_at,
+                messages=[
+                    ChatMessageItem(
+                        id=m.id,
+                        sender=m.sender,
+                        content=m.content,
+                        language=m.language,
+                        sources=m.sources or [],
+                        suggested_actions=[SuggestedAction(**sa) for sa in (m.suggested_actions or [])],
+                        disclaimer=m.disclaimer,
+                        created_at=m.created_at,
+                    )
+                    for m in (c.messages or [])
+                ],
+            )
+            for c in convs
+        ]
+
+    async def get_conversation(
+        self,
+        conversation_id: str,
+        current_user: Optional[User] = None,
+        raw_session_id: Optional[str] = None,
+    ) -> ChatConversationDetail:
+        guest_hash = hash_token_value(raw_session_id) if (current_user is None and raw_session_id) else None
+        conv = await self.chat_repo.get_conversation_for_owner(
+            conversation_id=conversation_id,
+            user_id=current_user.id if current_user else None,
+            guest_session_hash=guest_hash,
+        )
+        return ChatConversationDetail(
+            id=conv.id,
+            language=conv.language,
+            created_at=conv.created_at,
+            updated_at=conv.updated_at,
+            messages=[
+                ChatMessageItem(
+                    id=m.id,
+                    sender=m.sender,
+                    content=m.content,
+                    language=m.language,
+                    sources=m.sources or [],
+                    suggested_actions=[SuggestedAction(**sa) for sa in (m.suggested_actions or [])],
+                    disclaimer=m.disclaimer,
+                    created_at=m.created_at,
+                )
+                for m in (conv.messages or [])
+            ],
+        )
+
+    async def delete_conversation(
+        self,
+        conversation_id: str,
+        current_user: Optional[User] = None,
+        raw_session_id: Optional[str] = None,
+    ) -> None:
+        guest_hash = hash_token_value(raw_session_id) if (current_user is None and raw_session_id) else None
+        conv = await self.chat_repo.get_conversation_for_owner(
+            conversation_id=conversation_id,
+            user_id=current_user.id if current_user else None,
+            guest_session_hash=guest_hash,
+        )
+        await self.chat_repo.delete_conversation(conv)
+        await self.db.commit()

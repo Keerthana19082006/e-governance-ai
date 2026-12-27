@@ -1,9 +1,25 @@
 import apiClient from '../api/client';
-import { MOCK_CENTERS } from '../api/mockData';
-import { ServiceCenter, CenterType } from '../types';
+import { CenterType, ServiceCenter } from '../types';
+
+export interface CenterWritePayload {
+  name: string;
+  type: CenterType;
+  address: string;
+  city: string;
+  state: string;
+  pincode: string;
+  lat: number;
+  lng: number;
+  phone: string;
+  email?: string | null;
+  openingHours: string;
+  workingDays: string;
+  servicesOffered: string[];
+  isActive?: boolean;
+}
 
 export function calculateDistanceKm(lat1: number, lon1: number, lat2: number, lon2: number): number {
-  const R = 6371; // Radius of the earth in km
+  const earthRadiusKm = 6371;
   const dLat = ((lat2 - lat1) * Math.PI) / 180;
   const dLon = ((lon2 - lon1) * Math.PI) / 180;
   const a =
@@ -13,35 +29,18 @@ export function calculateDistanceKm(lat1: number, lon1: number, lat2: number, lo
       Math.sin(dLon / 2) *
       Math.sin(dLon / 2);
   const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-  return Math.round(R * c * 10) / 10;
+  return Math.round(earthRadiusKm * c * 10) / 10;
 }
 
 export const centersService = {
   async getAllCenters(userCoords?: { lat: number; lng: number }): Promise<ServiceCenter[]> {
-    let centers = [...MOCK_CENTERS];
-    try {
-      const params: Record<string, string | number> = {};
-      if (userCoords) {
-        params.latitude = userCoords.lat;
-        params.longitude = userCoords.lng;
-      }
-      const response = await apiClient.get<ServiceCenter[]>('/centers', { params });
-      if (response.data && response.data.length > 0) {
-        centers = response.data;
-      }
-    } catch {
-      // Fallback to MOCK_CENTERS
-    }
-
+    const params: Record<string, string | number> = {};
     if (userCoords) {
-      centers = centers.map((c) => ({
-        ...c,
-        distanceKm: c.distanceKm ?? calculateDistanceKm(userCoords.lat, userCoords.lng, c.lat, c.lng),
-      }));
-      centers.sort((a, b) => (a.distanceKm ?? 99999) - (b.distanceKm ?? 99999));
+      params.latitude = userCoords.lat;
+      params.longitude = userCoords.lng;
     }
-
-    return centers;
+    const response = await apiClient.get<ServiceCenter[]>('/centers', { params });
+    return response.data;
   },
 
   async filterCenters(
@@ -50,76 +49,62 @@ export const centersService = {
     userCoords?: { lat: number; lng: number },
     radiusKm?: number
   ): Promise<ServiceCenter[]> {
-    let centers = [...MOCK_CENTERS];
-    const q = query.toLowerCase().trim();
+    const q = query.trim();
 
-    try {
-      const params: Record<string, string | number> = {};
-      if (userCoords) {
-        params.latitude = userCoords.lat;
-        params.longitude = userCoords.lng;
-      }
-      if (type !== 'all') {
-        params.type = type;
-      }
+    let centers: ServiceCenter[];
+    if (userCoords && radiusKm !== undefined) {
+      const params: Record<string, string | number> = {
+        latitude: userCoords.lat,
+        longitude: userCoords.lng,
+        radius: radiusKm,
+      };
+      if (type !== 'all') params.type = type;
+      const response = await apiClient.get<ServiceCenter[]>('/centers/nearby', { params });
+      centers = response.data;
       if (q) {
-        params.q = q;
+        const lower = q.toLowerCase();
+        centers = centers.filter(
+          (c) =>
+            c.name.toLowerCase().includes(lower) ||
+            c.city.toLowerCase().includes(lower) ||
+            c.address.toLowerCase().includes(lower) ||
+            c.pincode.includes(lower) ||
+            c.servicesOffered.some((s) => s.toLowerCase().includes(lower))
+        );
       }
-
-      const response = await apiClient.get<ServiceCenter[]>('/centers', { params });
-      if (response.data && response.data.length > 0) {
-        centers = response.data;
-      }
-    } catch {
-      // Fallback to MOCK_CENTERS
+      return centers;
     }
 
-    // Ensure distance is accurately computed with respect to userCoords
+    const params: Record<string, string | number> = {};
     if (userCoords) {
-      centers = centers.map((c) => ({
-        ...c,
-        distanceKm: c.distanceKm ?? calculateDistanceKm(userCoords.lat, userCoords.lng, c.lat, c.lng),
-      }));
-      // Strictly sort by ascending distance (nearest first)
-      centers.sort((a, b) => (a.distanceKm ?? 99999) - (b.distanceKm ?? 99999));
+      params.latitude = userCoords.lat;
+      params.longitude = userCoords.lng;
     }
+    if (type !== 'all') params.type = type;
+    if (q) params.q = q;
 
-    // Client-side fallback filter matching
-    const filtered = centers.filter((c) => {
-      const matchesType = type === 'all' || c.type === type;
-      const matchesQuery =
-        !q ||
-        c.name.toLowerCase().includes(q) ||
-        c.city.toLowerCase().includes(q) ||
-        c.address.toLowerCase().includes(q) ||
-        c.pincode.includes(q) ||
-        c.servicesOffered.some((s) => s.toLowerCase().includes(q));
-
-      const matchesRadius =
-        !radiusKm || (c.distanceKm !== undefined && c.distanceKm !== null && c.distanceKm <= radiusKm);
-
-      return matchesType && matchesQuery && matchesRadius;
-    });
-
-    if (userCoords) {
-      filtered.sort((a, b) => (a.distanceKm ?? 99999) - (b.distanceKm ?? 99999));
-    }
-
-    return filtered;
+    const response = await apiClient.get<ServiceCenter[]>('/centers', { params });
+    return response.data;
   },
 
-  async addCenter(center: Omit<ServiceCenter, 'id'>): Promise<ServiceCenter> {
-    const created: ServiceCenter = {
-      ...center,
-      id: `cnt-${Date.now()}`,
-    };
-    try {
-      const response = await apiClient.post<ServiceCenter>('/admin/centers', created);
-      return response.data || created;
-    } catch {
-      MOCK_CENTERS.unshift(created);
-      return created;
-    }
+  async addCenter(center: CenterWritePayload): Promise<ServiceCenter> {
+    const response = await apiClient.post<ServiceCenter>('/centers', center);
+    return response.data;
+  },
+
+  async updateCenter(
+    id: string,
+    center: Partial<CenterWritePayload>
+  ): Promise<ServiceCenter> {
+    const response = await apiClient.put<ServiceCenter>(
+      `/centers/${encodeURIComponent(id)}`,
+      center
+    );
+    return response.data;
+  },
+
+  async deleteCenter(id: string): Promise<void> {
+    await apiClient.delete(`/centers/${encodeURIComponent(id)}`);
   },
 };
 

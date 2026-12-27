@@ -1,8 +1,6 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { useTranslation } from 'react-i18next';
 import {
-  User as UserIcon,
   Mail,
   MapPin,
   Calendar,
@@ -11,29 +9,51 @@ import {
   LogOut,
   Shield,
   ArrowRight,
-  Sparkles,
-  Bot
+  Bot,
 } from 'lucide-react';
-import { useAuth } from '../../context/AuthContext';
-import { MOCK_SERVICES } from '../../api/mockData';
+import { getApiErrorMessage } from '../../api/client';
+import { useAuth } from '../../context/useAuth';
+import servicesService from '../../services/servicesService';
+import { GovernmentService } from '../../types';
 import ServiceCard from '../../components/ServiceCard';
+import LoadingSpinner from '../../components/LoadingSpinner';
+import ErrorState from '../../components/ErrorState';
 
 export const ProfilePage: React.FC = () => {
-  const { t } = useTranslation();
   const { user, logout } = useAuth();
   const navigate = useNavigate();
 
+  const [allServices, setAllServices] = useState<GovernmentService[]>([]);
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [avatarFailed, setAvatarFailed] = useState(false);
+
+  const loadServices = async () => {
+    setIsLoading(true);
+    setLoadError(null);
+    try {
+      const list = await servicesService.getAllServices({ limit: 100 });
+      setAllServices(list);
+    } catch (err) {
+      setLoadError(getApiErrorMessage(err, 'Unable to load saved services from server.'));
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadServices();
+  }, []);
+
   if (!user) {
-    navigate('/login');
     return null;
   }
 
-  // Filter saved services
-  const savedServices = MOCK_SERVICES.filter((s) => user.savedServiceIds.includes(s.id));
+  const savedServices = allServices.filter((s) => user.savedServiceIds.includes(s.id));
 
-  const handleLogout = () => {
-    logout();
-    navigate('/');
+  const handleLogout = async () => {
+    navigate('/', { replace: true });
+    await logout();
   };
 
   return (
@@ -41,9 +61,19 @@ export const ProfilePage: React.FC = () => {
       {/* Profile Header Card */}
       <div className="p-6 sm:p-8 rounded-3xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 shadow-civic flex flex-col sm:flex-row items-center sm:items-start justify-between gap-6 text-center sm:text-left">
         <div className="flex flex-col sm:flex-row items-center gap-5">
-          <div className="w-20 h-20 rounded-3xl bg-gradient-to-tr from-teal to-teal-400 text-white flex items-center justify-center font-extrabold text-2xl shadow-lg ring-4 ring-teal/20">
-            {user.name.charAt(0)}
-          </div>
+          {user.avatarUrl && !avatarFailed ? (
+            <img
+              src={user.avatarUrl}
+              alt={user.name}
+              referrerPolicy="no-referrer"
+              onError={() => setAvatarFailed(true)}
+              className="w-20 h-20 rounded-3xl object-cover shadow-lg ring-4 ring-teal/20"
+            />
+          ) : (
+            <div className="w-20 h-20 rounded-3xl bg-gradient-to-tr from-teal to-teal-400 text-white flex items-center justify-center font-extrabold text-2xl shadow-lg ring-4 ring-teal/20">
+              {user.name.charAt(0)}
+            </div>
+          )}
           <div className="space-y-1">
             <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2">
               <h1 className="text-xl sm:text-2xl font-black text-navy-900 dark:text-white">
@@ -58,6 +88,11 @@ export const ProfilePage: React.FC = () => {
               >
                 {user.role}
               </span>
+              {user.authProvider === 'google' && (
+                <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-slate-100 text-slate-700 dark:bg-navy-800 dark:text-slate-300 border border-slate-200 dark:border-navy-700">
+                  Google
+                </span>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center justify-center sm:justify-start gap-4 text-xs text-slate-500 dark:text-slate-400 pt-1">
@@ -79,7 +114,6 @@ export const ProfilePage: React.FC = () => {
           </div>
         </div>
 
-        {/* Actions */}
         <div className="flex flex-wrap items-center gap-3">
           {user.role === 'admin' && (
             <Link
@@ -164,7 +198,11 @@ export const ProfilePage: React.FC = () => {
           </Link>
         </div>
 
-        {savedServices.length === 0 ? (
+        {isLoading ? (
+          <LoadingSpinner message="Loading bookmarked services..." />
+        ) : loadError ? (
+          <ErrorState title="Could Not Load Bookmarks" message={loadError} onRetry={loadServices} />
+        ) : savedServices.length === 0 ? (
           <div className="p-8 rounded-2xl bg-white dark:bg-navy-900 border border-slate-200 dark:border-navy-700 text-center space-y-3">
             <Bookmark className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto" />
             <h3 className="text-sm font-bold text-navy-900 dark:text-white">

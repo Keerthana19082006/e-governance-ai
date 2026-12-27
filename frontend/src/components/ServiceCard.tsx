@@ -19,8 +19,9 @@ import {
   CheckCircle2,
   LucideIcon
 } from 'lucide-react';
+import { getApiErrorMessage } from '../api/client';
 import { GovernmentService } from '../types';
-import { useAuth } from '../context/AuthContext';
+import { useAuth } from '../context/useAuth';
 import { useToast } from '../context/ToastContext';
 
 const ICON_MAP: Record<string, LucideIcon> = {
@@ -41,24 +42,29 @@ interface ServiceCardProps {
 
 export const ServiceCard: React.FC<ServiceCardProps> = ({ service }) => {
   const { t } = useTranslation();
-  const { isServiceSaved, toggleSaveService, isAuthenticated } = useAuth();
-  const { success, info } = useToast();
+  const { isServiceSaved, toggleSaveService, isAuthenticated, isLoading: isAuthLoading } = useAuth();
+  const { success, info, error: showError } = useToast();
 
   const IconComponent = ICON_MAP[service.iconName] || ShieldCheck;
   const isSaved = isServiceSaved(service.id);
 
-  const handleBookmark = (e: React.MouseEvent) => {
+  const handleBookmark = async (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
+    if (isAuthLoading) return;
     if (!isAuthenticated) {
       info('Please sign in to save services to your profile');
       return;
     }
-    toggleSaveService(service.id);
-    if (!isSaved) {
-      success(`Saved "${service.title}" to your citizen profile!`);
-    } else {
-      info(`Removed "${service.title}" from saved services.`);
+    try {
+      const nowSaved = await toggleSaveService(service.id);
+      if (nowSaved) {
+        success(`Saved "${service.title}" to your citizen profile!`);
+      } else {
+        info(`Removed "${service.title}" from saved services.`);
+      }
+    } catch (err) {
+      showError(getApiErrorMessage(err, 'Could not update saved services.'));
     }
   };
 
