@@ -10,6 +10,28 @@ from app.repositories.center_repository import CenterRepository
 from app.schemas.center import CenterCreate, CenterResponse, CenterUpdate
 
 
+def _clean_optional_text(value: Optional[str]) -> Optional[str]:
+    if value is None:
+        return None
+    cleaned = str(value).strip()
+    return cleaned if cleaned else None
+
+
+def _validate_coordinates(latitude: float, longitude: float) -> None:
+    if (
+        not math.isfinite(latitude)
+        or not math.isfinite(longitude)
+        or latitude < -90.0
+        or latitude > 90.0
+        or longitude < -180.0
+        or longitude > 180.0
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Invalid geographical coordinates supplied.",
+        )
+
+
 def calculate_haversine_distance(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     """Calculate the great-circle distance between two coordinates in kilometers."""
     earth_radius_km = 6371.0
@@ -38,14 +60,15 @@ class CenterService:
             type=c.type,
             address=c.address,
             city=c.city,
+            district=None,
             state=c.state,
             pincode=c.pincode,
             lat=c.lat,
             lng=c.lng,
-            phone=c.phone,
-            email=c.email,
-            opening_hours=c.opening_hours,
-            working_days=c.working_days,
+            phone=_clean_optional_text(c.phone),
+            email=_clean_optional_text(c.email),
+            opening_hours=_clean_optional_text(c.opening_hours),
+            working_days=_clean_optional_text(c.working_days),
             services_offered=c.services_offered or [],
             is_active=c.is_active,
             distance_km=distance_km,
@@ -65,6 +88,14 @@ class CenterService:
         user_lat: Optional[float] = None,
         user_lng: Optional[float] = None,
     ) -> List[CenterResponse]:
+        if (user_lat is None) != (user_lng is None):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Both latitude and longitude must be provided together.",
+            )
+        if user_lat is not None and user_lng is not None:
+            _validate_coordinates(user_lat, user_lng)
+
         centers = await self.repo.get_all(
             center_type=center_type,
             city=city,
@@ -94,6 +125,7 @@ class CenterService:
         radius_km: float = 25.0,
         center_type: Optional[str] = None,
     ) -> List[CenterResponse]:
+        _validate_coordinates(latitude, longitude)
         # SQL bounding-box pre-filter eliminates arbitrary row caps while scaling cleanly
         lat_delta = radius_km / 111.0
         cos_lat = max(abs(math.cos(math.radians(latitude))), 0.1)
@@ -116,6 +148,41 @@ class CenterService:
 
         nearby.sort(key=lambda x: x.distance_km if x.distance_km is not None else 99999.0)
         return nearby
+
+    async def search_by_location_text(
+        self,
+        location_query: str,
+        center_type: Optional[str] = None,
+        limit: int = 10,
+    ) -> List[CenterResponse]:
+        cleaned = (location_query or "").strip()
+        if not cleaned:
+            return []
+        terms = [t.strip() for t in cleaned.replace(",", " ").split() if len(t.strip()) >= 2]
+        if not terms:
+            terms = [cleaned]
+        matches = await self.repo.get_all(
+            center_type=center_type,
+            queries=terms,
+            active_only=True,
+            limit=max(limit * 3, 25),
+        )
+        lowered_terms = [t.lower() for t in terms]
+        filtered: List[ServiceCenter] = []
+        for c in matches:
+            geo_fields = f"{c.city} {c.state} {c.address} {c.pincode}".lower()
+            if any(term in geo_fields for term in lowered_terms):
+                filtered.append(c)
+
+        filtered.sort(
+            key=lambda c: sum(
+                (3 if term in c.city.lower() or term == c.pincode.lower() else 1)
+                for term in lowered_terms
+                if term in f"{c.city} {c.state} {c.address} {c.pincode}".lower()
+            ),
+            reverse=True,
+        )
+        return [self._to_response(c, distance_km=None) for c in filtered[:limit]]
 
     async def get_center_by_id(self, center_id: str) -> CenterResponse:
         center = await self.repo.get_by_id(center_id)

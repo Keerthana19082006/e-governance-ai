@@ -71,8 +71,8 @@ export const AdminCentersPage: React.FC = () => {
     setCity(center.city);
     setState(center.state);
     setPincode(center.pincode);
-    setPhone(center.phone);
-    setOpeningHours(center.openingHours);
+    setPhone(center.phone || '');
+    setOpeningHours(center.openingHours || '');
     setLat(String(center.lat));
     setLng(String(center.lng));
     setIsModalOpen(true);

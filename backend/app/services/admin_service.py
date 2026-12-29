@@ -64,6 +64,8 @@ class AdminService:
         return AIProvidersStatusResponse(
             primary_provider=status_payload["primary_provider"],
             fallback_chain=status_payload["fallback_chain"],
+            configured_gemini_keys_count=status_payload.get("configured_gemini_keys_count", 0),
+            max_gemini_slots=status_payload.get("max_gemini_slots", 10),
             timeout_seconds=status_payload["timeout_seconds"],
             connect_timeout_seconds=status_payload["connect_timeout_seconds"],
             total_deadline_seconds=status_payload["total_deadline_seconds"],

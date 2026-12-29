@@ -71,8 +71,10 @@ class AIProviderHealthItem(CamelModel):
 class AIProvidersStatusResponse(CamelModel):
     primary_provider: str
     fallback_chain: List[str]
+    configured_gemini_keys_count: int = 0
+    max_gemini_slots: int = 10
     timeout_seconds: float
     connect_timeout_seconds: float = 3.0
-    total_deadline_seconds: float = 16.0
+    total_deadline_seconds: float = 20.0
     cooldown_seconds: float = 30.0
     providers: List[AIProviderHealthItem]

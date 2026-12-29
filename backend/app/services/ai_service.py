@@ -1,6 +1,6 @@
 import re
 import secrets
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from fastapi import HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.security import hash_token_value
@@ -9,6 +9,7 @@ from app.repositories.center_repository import CenterRepository
 from app.repositories.chat_repository import ChatRepository
 from app.repositories.document_repository import DocumentRepository
 from app.repositories.service_repository import ServiceRepository
+from app.schemas.center import CenterResponse
 from app.schemas.chatbot import (
     ChatConversationDetail,
     ChatMessageItem,
@@ -22,6 +23,7 @@ from app.services.ai_provider_manager import (
     AINonRetryableRequestError,
     ai_provider_manager,
 )
+from app.services.center_service import CenterService
 
 # Verified offline civic reference snippets keyed by service topic & language
 VERIFIED_KNOWLEDGE_BASE: Dict[str, Dict[str, Dict[str, Any]]] = {
@@ -310,6 +312,51 @@ _STOPWORDS = {
     "required", "with", "from", "this", "that", "where", "apply", "get",
 }
 
+_GENERIC_LOCATION_WORDS = {
+    "me", "here", "my", "location", "gps", "nearby", "nearest", "closest", "around",
+    "government", "govt", "service", "services", "center", "centers", "centre", "centres",
+    "csc", "esevai", "eseva", "meeseva", "kendra", "kendras", "office", "offices",
+    "aadhaar", "aadhar", "passport", "india", "find", "locate", "show", "search", "please",
+}
+
+_CENTER_PHRASES = (
+    "service center",
+    "service centre",
+    "service centers",
+    "service centres",
+    "nearby center",
+    "nearby centre",
+    "nearby centers",
+    "nearby centres",
+    "nearest center",
+    "nearest centre",
+    "closest center",
+    "closest centre",
+    "find nearby",
+    "near me",
+    "csc",
+    "common service",
+    "aadhaar seva kendra",
+    "aadhaar center",
+    "aadhaar centre",
+    "passport seva kendra",
+    "passport center",
+    "passport centre",
+    "eseva",
+    "esevai",
+    "e-seva",
+    "e-sevai",
+    "meeseva",
+    "taluk office",
+    "kendra",
+    "மையம்",
+    "சேவை மையம்",
+    "కేంద్రం",
+    "సేవా కేంద్రం",
+    "सेवा केंद्र",
+    "नजदीकी",
+)
+
 
 class AIService:
     def __init__(self, db: AsyncSession):
@@ -318,9 +365,13 @@ class AIService:
         self.service_repo = ServiceRepository(db)
         self.doc_repo = DocumentRepository(db)
         self.center_repo = CenterRepository(db)
+        self.center_service = CenterService(db)
 
     def _detect_topic(self, text: str) -> Optional[str]:
         lower = text.lower()
+        is_center, _ = self._extract_center_intent(text)
+        if is_center:
+            return "centers"
         if any(w in lower for w in ["pan", "பான்", "పాన్", "पैन", "form 49a", "income tax"]):
             return "pan"
         if any(w in lower for w in ["aadhaar", "aadhar", "uidai", "ஆதார்", "ఆధార్", "आधार", "biometric"]):
@@ -329,12 +380,59 @@ class AIService:
             return "voter"
         if any(w in lower for w in ["passport", "psk", "tatkaal", "பாஸ்போர்ட்", "పాస్‌పోర్ట్", "पासपोर्ट"]):
             return "passport"
-        if any(w in lower for w in ["center", "centre", "csc", "esevai", "meeseva", "மையம்", "కేంద్రం", "केंद्र", "kendra", "nearby"]):
-            return "centers"
         return None
 
-    async def _query_database_context(self, user_query: str) -> Dict[str, Any]:
-        """Retrieve relevant services, documents, and centers in 3 bounded OR queries."""
+    @staticmethod
+    def _extract_center_intent(text: str) -> Tuple[bool, Optional[str]]:
+        lower = (text or "").lower().strip()
+        is_center = any(phrase in lower for phrase in _CENTER_PHRASES) or (
+            any(tok in lower for tok in ("nearby", "nearest", "closest", "near me", "near ", "find ", "locate "))
+            and any(tok in lower for tok in ("center", "centre", "kendra", "office", "kiosk", "csc"))
+        )
+        if not is_center:
+            return False, None
+
+        if any(k in lower for k in ("aadhaar", "aadhar", "uidai")):
+            return True, "aadhaar"
+        if any(k in lower for k in ("passport", "psk", "popsk")):
+            return True, "passport"
+        if any(k in lower for k in ("esevai", "e-sevai", "eseva", "e-seva", "meeseva")):
+            return True, "eseva"
+        if any(k in lower for k in ("csc", "common service")):
+            return True, "csc"
+        if "taluk" in lower:
+            return True, "taluk"
+        return True, None
+
+    @staticmethod
+    def _extract_location_hint(text: str) -> Optional[str]:
+        pin_match = re.search(r"\b([1-9]\d{5})\b", text or "")
+        if pin_match:
+            return pin_match.group(1)
+
+        prep_match = re.search(
+            r"\b(?:in|at|near|around|for)\s+([A-Za-z0-9][A-Za-z0-9\s,\-]{1,50})",
+            text or "",
+            re.IGNORECASE,
+        )
+        if prep_match:
+            candidate = prep_match.group(1).strip(" .?!,")
+            filtered_tokens = [
+                tok
+                for tok in re.split(r"[\s,]+", candidate)
+                if tok and tok.lower() not in _GENERIC_LOCATION_WORDS
+            ]
+            if filtered_tokens:
+                return " ".join(filtered_tokens[:4])
+        return None
+
+    async def _query_database_context(
+        self,
+        user_query: str,
+        resolved_centers: Optional[List[CenterResponse]] = None,
+        skip_center_lookup: bool = False,
+    ) -> Dict[str, Any]:
+        """Retrieve relevant services, documents, and verified centers for grounding."""
         raw_tokens = [
             t for t in re.split(r"\W+", user_query.lower())
             if len(t) > 2 and t not in _STOPWORDS
@@ -344,12 +442,11 @@ class AIService:
         if not search_terms and user_query.strip():
             search_terms = [user_query.strip()[:64].lower()]
 
-        if not search_terms:
+        if not search_terms and not resolved_centers:
             return {"services": [], "documents": [], "centers": []}
 
-        services = await self.service_repo.search(queries=search_terms, limit=20)
-        docs = await self.doc_repo.get_all(queries=search_terms, limit=20)
-        centers = await self.center_repo.get_all(queries=search_terms, limit=15)
+        services = await self.service_repo.search(queries=search_terms, limit=20) if search_terms else []
+        docs = await self.doc_repo.get_all(queries=search_terms, limit=20) if search_terms else []
 
         def _score_text(primary: str, secondary: str = "") -> int:
             p = primary.lower()
@@ -370,11 +467,50 @@ class AIService:
             reverse=True,
         )[:5]
 
-        ranked_centers = sorted(
-            centers,
-            key=lambda c: _score_text(f"{c.name} {c.city}", f"{c.address} {c.pincode}"),
-            reverse=True,
-        )[:4]
+        centers_payload: List[Dict[str, Any]] = []
+        if resolved_centers is not None:
+            for c in resolved_centers[:6]:
+                centers_payload.append(
+                    {
+                        "id": c.id,
+                        "name": c.name,
+                        "type": c.type,
+                        "address": c.address,
+                        "city": c.city,
+                        "state": c.state,
+                        "pincode": c.pincode,
+                        "distance_km": c.distance_km,
+                        "opening_hours": c.opening_hours,
+                        "working_days": c.working_days,
+                        "phone": c.phone,
+                        "email": c.email,
+                        "services_offered": c.services_offered or [],
+                    }
+                )
+        elif not skip_center_lookup:
+            specific_terms = [t for t in search_terms if t not in _GENERIC_LOCATION_WORDS]
+            if specific_terms:
+                centers = await self.center_repo.get_all(queries=specific_terms, limit=10)
+                for c in centers[:4]:
+                    geo_text = f"{c.city} {c.state} {c.address} {c.pincode} {c.name}".lower()
+                    if any(t in geo_text for t in specific_terms):
+                        centers_payload.append(
+                            {
+                                "id": c.id,
+                                "name": c.name,
+                                "type": c.type,
+                                "address": c.address,
+                                "city": c.city,
+                                "state": c.state,
+                                "pincode": c.pincode,
+                                "distance_km": None,
+                                "opening_hours": c.opening_hours,
+                                "working_days": c.working_days,
+                                "phone": c.phone,
+                                "email": c.email,
+                                "services_offered": c.services_offered or [],
+                            }
+                        )
 
         return {
             "services": [
@@ -402,17 +538,7 @@ class AIService:
                 }
                 for d in ranked_docs
             ],
-            "centers": [
-                {
-                    "id": c.id,
-                    "name": c.name,
-                    "type": c.type,
-                    "city": c.city,
-                    "state": c.state,
-                    "opening_hours": c.opening_hours,
-                }
-                for c in ranked_centers
-            ],
+            "centers": centers_payload,
         }
 
     def _build_grounded_system_prompt(self, language: str, db_context: Dict[str, Any]) -> str:
@@ -420,7 +546,9 @@ class AIService:
             "You are the official AI Civic Assistant for the Indian e-Governance Assistance System.\n"
             f"Respond strictly in language '{language}' (en=English, ta=Tamil, te=Telugu, hi=Hindi).\n"
             "Ground your answer strictly in the VERIFIED DATABASE INFORMATION provided below. "
-            "Do not invent government schemes, eligibility rules, statutory fees, processing times, or unofficial URLs. "
+            "Do not invent government schemes, eligibility rules, statutory fees, processing times, service centers, distances, operating hours, phone numbers, or unofficial URLs. "
+            "When service centers are listed, present ONLY those verified centers in their exact sorted order and clearly preserve their address, city/state, distance (when computed), operating hours (only if verified), available services, and contact details (only if available). "
+            "When putting multiple links in Markdown, place each link on its own bullet or line so links never concatenate. "
             "If the verified database context does not contain reliable information to answer the user's request, "
             "state that clearly and advise checking https://services.india.gov.in or the official Services Directory."
         )
@@ -444,11 +572,77 @@ class AIService:
                 f"| Instructions: {doc['instructions']}"
             )
         for ctr in db_context["centers"]:
+            dist_part = f"Distance: {ctr['distance_km']} km | " if ctr.get("distance_km") is not None else ""
+            hours_part = (
+                f"Hours: {ctr['opening_hours']}"
+                + (f" ({ctr['working_days']})" if ctr.get("working_days") else "")
+                if ctr.get("opening_hours")
+                else "Hours: Not verified"
+            )
+            contact_parts = []
+            if ctr.get("phone"):
+                contact_parts.append(f"Phone: {ctr['phone']}")
+            if ctr.get("email"):
+                contact_parts.append(f"Email: {ctr['email']}")
+            contact_str = " | ".join(contact_parts) if contact_parts else "Contact: Not listed"
+            services_str = ", ".join(ctr.get("services_offered") or []) or "See counter"
             sections.append(
-                f"Center: {ctr['name']} ({ctr['type']}, {ctr['city']}, {ctr['state']}) — Hours: {ctr['opening_hours']}"
+                f"Center: {ctr['name']} ({ctr['type'].upper()}) — {dist_part}"
+                f"Address: {ctr.get('address')}, {ctr['city']}, {ctr['state']} - {ctr.get('pincode')} | "
+                f"{hours_part} | {contact_str} | Services: {services_str}"
             )
 
         return system_prompt + "\n\n" + "\n".join(sections)
+
+    @staticmethod
+    def _format_centers_answer(
+        centers: List[CenterResponse],
+        language: str,
+        *,
+        location_status: str,
+        radius_km: float,
+        location_query: Optional[str] = None,
+    ) -> str:
+        if location_status == "location_required":
+            return (
+                "### Share Your Location to Find Nearby Service Centers\n\n"
+                "To show verified government service centers closest to you, please grant browser location permission "
+                "or enter your **city, district, or 6-digit PIN code** below (for example: *Chennai*, *Tiruvarur*, *600017*, *Hyderabad*, or *Bengaluru*)."
+            )
+
+        if location_status == "coordinates_no_nearby":
+            return (
+                f"### No Verified Service Centers Found Within {int(radius_km)} km\n\n"
+                "There are currently no verified government service centers recorded in the database within this radius of your coordinates. "
+                "Try entering your city, district, or PIN code below, or open the interactive **Find Centers** directory."
+            )
+
+        if location_status == "manual_query_no_match":
+            target = location_query or "that location"
+            return (
+                f"### No Verified Service Centers Found for \"{target}\"\n\n"
+                "No active verified government service centers matched that city, district, or PIN code in our database. "
+                "Please check the spelling, try a nearby major town/district, or open the **Find Centers** map."
+            )
+
+        lines = ["### Verified Nearest Government Service Centers\n"]
+        for idx, ctr in enumerate(centers[:6], 1):
+            dist_badge = f" — **{ctr.distance_km} km away**" if ctr.distance_km is not None else ""
+            lines.append(f"{idx}. **{ctr.name}** (`{ctr.type.upper()}`){dist_badge}")
+            lines.append(f"   - **Address**: {ctr.address}, {ctr.city}, {ctr.state} - {ctr.pincode}")
+            if ctr.opening_hours:
+                days = f" ({ctr.working_days})" if ctr.working_days else ""
+                lines.append(f"   - **Operating Hours**: {ctr.opening_hours}{days}")
+            else:
+                lines.append("   - **Operating Hours**: Not verified in database")
+            if ctr.services_offered:
+                lines.append(f"   - **Services**: {', '.join(ctr.services_offered)}")
+            contact_bits = [bit for bit in (ctr.phone, ctr.email) if bit]
+            if contact_bits:
+                lines.append(f"   - **Contact**: {' | '.join(contact_bits)}")
+            lines.append("")
+
+        return "\n".join(lines).strip()
 
     def _format_db_fallback_answer(self, db_context: Dict[str, Any], language: str) -> Optional[Dict[str, Any]]:
         services = db_context.get("services") or []
@@ -507,7 +701,40 @@ class AIService:
             language=language,
         )
 
-        db_context = await self._query_database_context(user_text)
+        is_center_query, requested_center_type = self._extract_center_intent(user_text)
+        has_coords = request.latitude is not None and request.longitude is not None
+        explicit_location = (request.location_query or "").strip() or (
+            self._extract_location_hint(user_text) if is_center_query else None
+        )
+
+        nearby_centers: List[CenterResponse] = []
+        location_status: Optional[str] = None
+
+        if has_coords:
+            nearby_centers = await self.center_service.get_nearby_centers(
+                latitude=float(request.latitude),
+                longitude=float(request.longitude),
+                radius_km=float(request.radius_km),
+                center_type=requested_center_type,
+            )
+            location_status = (
+                "coordinates_matched" if nearby_centers else "coordinates_no_nearby"
+            )
+        elif explicit_location and (is_center_query or bool(request.location_query)):
+            nearby_centers = await self.center_service.search_by_location_text(
+                explicit_location, center_type=requested_center_type, limit=8
+            )
+            location_status = (
+                "manual_query_matched" if nearby_centers else "manual_query_no_match"
+            )
+        elif is_center_query:
+            location_status = "location_required"
+
+        db_context = await self._query_database_context(
+            user_text,
+            resolved_centers=nearby_centers if (has_coords or is_center_query) else None,
+            skip_center_lookup=not (has_coords or is_center_query),
+        )
 
         answer: str
         sources: List[Any] = []
@@ -518,7 +745,21 @@ class AIService:
         model_used: Optional[str] = None
         fallback_used = False
 
-        if ai_provider_manager.has_configured_provider():
+        if location_status in ("location_required", "coordinates_no_nearby", "manual_query_no_match"):
+            provider_used = "verified_center_locator"
+            answer = self._format_centers_answer(
+                [],
+                language,
+                location_status=location_status,
+                radius_km=float(request.radius_km),
+                location_query=explicit_location,
+            )
+            source_label = "Digital India Service Center Registry"
+            sources = [{"title": source_label, "url": "https://services.india.gov.in"}]
+            suggested_actions = [
+                SuggestedAction(label="Open Interactive Centers Map", action="/centers"),
+            ]
+        elif ai_provider_manager.has_configured_provider():
             system_prompt = self._build_grounded_system_prompt(language, db_context)
             try:
                 ai_result: AICompletionResult = await ai_provider_manager.generate_grounded_reply(
@@ -537,7 +778,7 @@ class AIService:
                 raise HTTPException(
                     status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                     detail=(
-                        "AI assistance providers (Gemini Key 1, Gemini Key 2, Grok) are temporarily unavailable. "
+                        "AI assistance service (Gemini API keys) is temporarily unavailable. "
                         "Please browse the verified Services Directory or try again shortly."
                     ),
                 ) from exc
@@ -557,6 +798,18 @@ class AIService:
                 suggested_actions.append(
                     SuggestedAction(label=f"View {item['title']}", action=f"/services/{item['id']}")
                 )
+            if nearby_centers:
+                suggested_actions.append(
+                    SuggestedAction(label="Open Interactive Centers Map", action="/centers")
+                )
+                for ctr in nearby_centers[:3]:
+                    sources.append(
+                        {
+                            "title": ctr.name,
+                            "url": f"https://www.google.com/maps/dir/?api=1&destination={ctr.lat},{ctr.lng}",
+                            "portal": f"{ctr.city}, {ctr.state}",
+                        }
+                    )
             if not sources:
                 sources = [{"title": "Digital India Services Directory", "url": "https://services.india.gov.in"}]
                 suggested_actions = [
@@ -565,8 +818,33 @@ class AIService:
             source_label = (
                 db_context["services"][0]["portal_name"]
                 if db_context["services"]
-                else "Digital India e-Gov Portal"
+                else (
+                    nearby_centers[0].name
+                    if nearby_centers
+                    else "Digital India e-Gov Portal"
+                )
             )
+        elif location_status in ("coordinates_matched", "manual_query_matched") and nearby_centers:
+            provider_used = "verified_center_locator"
+            answer = self._format_centers_answer(
+                nearby_centers,
+                language,
+                location_status=location_status,
+                radius_km=float(request.radius_km),
+                location_query=explicit_location,
+            )
+            source_label = "Digital India Service Center Registry"
+            sources = [
+                {
+                    "title": ctr.name,
+                    "url": f"https://www.google.com/maps/dir/?api=1&destination={ctr.lat},{ctr.lng}",
+                    "portal": f"{ctr.city}, {ctr.state}",
+                }
+                for ctr in nearby_centers[:4]
+            ]
+            suggested_actions = [
+                SuggestedAction(label="Open Interactive Centers Map", action="/centers"),
+            ]
         else:
             provider_used = "verified_knowledge_base"
             topic_key = self._detect_topic(user_text)
@@ -616,6 +894,8 @@ class AIService:
             conversation_id=conv.id,
             session_id=raw_session_id if current_user is None else None,
             suggested_actions=suggested_actions,
+            nearby_centers=nearby_centers,
+            location_status=location_status,
             source=source_label,
             provider_used=provider_used,
             key_slot_used=key_slot_used,

@@ -121,8 +121,8 @@ export function getApiErrorMessage(
 }
 
 export const DEFAULT_API_TIMEOUT_MS = 30000;
-// Must exceed backend AI_TOTAL_DEADLINE_SECONDS (16s) + worst-case DB RAG/persistence latency (~6s)
-export const AI_CHAT_TIMEOUT_MS = 30000;
+// Must exceed backend AI_TOTAL_DEADLINE_SECONDS (20s) + DB RAG/persistence latency (~6s)
+export const AI_CHAT_TIMEOUT_MS = 35000;
 
 export const apiClient = axios.create({
   baseURL: API_BASE_URL,

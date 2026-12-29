@@ -356,12 +356,14 @@ export const MapView: React.FC<MapViewProps> = ({
                   <div className="space-y-1 text-[10px] text-slate-500 dark:text-slate-400 mb-2.5">
                     <div className="flex items-center gap-1.5">
                       <Clock className="w-3 h-3 text-teal shrink-0" />
-                      <span>{center.openingHours}</span>
+                      <span>{center.openingHours || 'Operating hours not verified'}</span>
                     </div>
-                    <div className="flex items-center gap-1.5">
-                      <Phone className="w-3 h-3 text-teal shrink-0" />
-                      <span>{center.phone}</span>
-                    </div>
+                    {center.phone && (
+                      <div className="flex items-center gap-1.5">
+                        <Phone className="w-3 h-3 text-teal shrink-0" />
+                        <span>{center.phone}</span>
+                      </div>
+                    )}
                   </div>
 
                   <a

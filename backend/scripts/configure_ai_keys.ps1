@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Safely configures GEMINI_API_KEY_1, GEMINI_API_KEY_2, and GROK_API_KEY inside backend\.env
+Safely configures GEMINI_API_KEY_1 through GEMINI_API_KEY_10 inside backend\.env
 without echoing secrets, logging keys, committing .env, or overwriting existing keys without confirmation.
 #>
 
@@ -49,11 +49,9 @@ foreach ($line in $existingLines) {
     }
 }
 
-$targetSpecs = @(
-    @{ Key = 'GEMINI_API_KEY_1'; Label = 'Google Gemini Primary API Key (GEMINI_API_KEY_1)' },
-    @{ Key = 'GEMINI_API_KEY_2'; Label = 'Google Gemini Secondary API Key (GEMINI_API_KEY_2)' },
-    @{ Key = 'GROK_API_KEY';     Label = 'xAI Grok Final Fallback API Key (GROK_API_KEY)' }
-)
+$targetSpecs = 1..10 | ForEach-Object {
+    @{ Key = "GEMINI_API_KEY_$_"; Label = "Google Gemini API Key $_ (GEMINI_API_KEY_$_)" }
+}
 
 $newValues = @{}
 

@@ -42,8 +42,23 @@ class CenterUpdate(CamelModel):
     is_active: Optional[bool] = None
 
 
-class CenterResponse(CenterBase):
+class CenterResponse(CamelModel):
     id: str
+    name: str
+    type: str
+    address: str
+    city: str
+    district: Optional[str] = None
+    state: str
+    pincode: str
+    lat: float
+    lng: float
+    phone: Optional[str] = None
+    email: Optional[str] = None
+    opening_hours: Optional[str] = None
+    working_days: Optional[str] = None
+    services_offered: List[str] = Field(default_factory=list)
+    is_active: Optional[bool] = True
     distance_km: Optional[float] = None
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None

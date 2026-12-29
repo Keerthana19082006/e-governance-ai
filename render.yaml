@@ -20,13 +20,13 @@ services:
       - key: AI_TIMEOUT_SECONDS
         value: "7"
       - key: AI_TOTAL_DEADLINE_SECONDS
-        value: "16"
+        value: "20"
       - key: AI_SLOT_COOLDOWN_SECONDS
         value: "30"
+      - key: AI_INVALID_KEY_COOLDOWN_SECONDS
+        value: "3600"
       - key: GEMINI_MODEL
         value: gemini-2.5-flash
-      - key: GROK_MODEL
-        value: grok-4.3
       - key: SECRET_KEY
         sync: false
       - key: DATABASE_URL
@@ -45,6 +45,19 @@ services:
         sync: false
       - key: GEMINI_API_KEY_2
         sync: false
-      - key: GROK_API_KEY
+      - key: GEMINI_API_KEY_3
         sync: false
-
+      - key: GEMINI_API_KEY_4
+        sync: false
+      - key: GEMINI_API_KEY_5
+        sync: false
+      - key: GEMINI_API_KEY_6
+        sync: false
+      - key: GEMINI_API_KEY_7
+        sync: false
+      - key: GEMINI_API_KEY_8
+        sync: false
+      - key: GEMINI_API_KEY_9
+        sync: false
+      - key: GEMINI_API_KEY_10
+        sync: false

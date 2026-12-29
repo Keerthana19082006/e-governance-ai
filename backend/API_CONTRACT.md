@@ -62,7 +62,7 @@ JSON Field Convention: `camelCase` on all request/response models via Pydantic `
 - `DELETE /api/centers/{center_id}` (Admin) → `200` `{ status, message }`
 
 ### AI Chatbot (`/api/chatbot`)
-- `POST /api/chatbot/message` & `POST /api/chatbot/query` (rate-limited `30/min`, optional Bearer or `X-Chat-Session`) → `200` `{ answer, language, sources, disclaimer, conversationId, sessionId?, suggestedActions, source, providerUsed?, keySlotUsed?, modelUsed?, fallbackUsed }` | `503` if all configured AI slots fail | `502` on non-retryable upstream validation error
+- `POST /api/chatbot/message` & `POST /api/chatbot/query` (rate-limited `30/min`, optional Bearer or `X-Chat-Session`, optional `latitude`, `longitude`, `radiusKm`, `locationQuery`) → `200` `{ answer, language, sources, disclaimer, conversationId, sessionId?, suggestedActions, nearbyCenters, locationStatus?, source, providerUsed?, keySlotUsed?, modelUsed?, fallbackUsed }` | `503` if all configured AI slots fail | `502` on non-retryable upstream validation error
 - `GET /api/chatbot/conversations` (Authenticated) → `200` `ChatConversationDetail[]`
 - `GET /api/chatbot/conversations/{conversation_id}` (Owner or matching `X-Chat-Session`) → `200` | `403` | `404`
 - `DELETE /api/chatbot/conversations/{conversation_id}` (Owner or matching `X-Chat-Session`) → `200` | `403` | `404`
@@ -76,7 +76,7 @@ JSON Field Convention: `camelCase` on all request/response models via Pydantic `
 
 ### Admin Management (`/api/admin`, Admin role required)
 - `GET /api/admin/stats` → `200` `AdminStats` (real PostgreSQL aggregations)
-- `GET /api/admin/ai-status` → `200` `AIProvidersStatusResponse` (sanitized Gemini Key 1 / Gemini Key 2 / Grok health & per-slot telemetry)
+- `GET /api/admin/ai-status` → `200` `AIProvidersStatusResponse` (sanitized Gemini Key 1..10 health & per-slot telemetry)
 - `GET /api/admin/logs` (`limit=50, skip=0, action?, entity_type?`) → `200` `AuditLogResponse[]`
 - `GET /api/admin/users` (`q?, role?, skip=0, limit=50`) → `200` `UserResponse[]`
 - `PATCH /api/admin/users/{user_id}/role` (`{ role: "citizen" | "admin" }`) → `200` `UserResponse` | `400` | `404`

@@ -46,10 +46,9 @@ def event_loop():
 async def db_session() -> AsyncGenerator[AsyncSession, None]:
     rate_limiter.clear()
     ai_provider_manager.reset_stats()
-    prev_keys = (settings.GEMINI_API_KEY_1, settings.GEMINI_API_KEY_2, settings.GROK_API_KEY)
-    settings.GEMINI_API_KEY_1 = ""
-    settings.GEMINI_API_KEY_2 = ""
-    settings.GROK_API_KEY = ""
+    prev_gemini_keys = [getattr(settings, f"GEMINI_API_KEY_{i}") for i in range(1, 11)]
+    for i in range(1, 11):
+        setattr(settings, f"GEMINI_API_KEY_{i}", "")
     async with test_engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
 
@@ -150,7 +149,8 @@ async def db_session() -> AsyncGenerator[AsyncSession, None]:
         async with test_engine.begin() as conn:
             await conn.run_sync(Base.metadata.drop_all)
     finally:
-        settings.GEMINI_API_KEY_1, settings.GEMINI_API_KEY_2, settings.GROK_API_KEY = prev_keys
+        for i, val in enumerate(prev_gemini_keys, start=1):
+            setattr(settings, f"GEMINI_API_KEY_{i}", val)
         ai_provider_manager.reset_stats()
 
 

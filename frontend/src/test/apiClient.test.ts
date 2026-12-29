@@ -93,7 +93,7 @@ describe('API client connectivity and error differentiation', () => {
 
   it('aligns chatbot request timeout cleanly above backend bounded deadline', async () => {
     expect(DEFAULT_API_TIMEOUT_MS).toBe(30000);
-    expect(AI_CHAT_TIMEOUT_MS).toBe(30000);
+    expect(AI_CHAT_TIMEOUT_MS).toBe(35000);
     expect(AI_CHAT_TIMEOUT_MS).toBeGreaterThanOrEqual(25000);
 
     const postSpy = vi.spyOn(apiClient, 'post').mockResolvedValueOnce({

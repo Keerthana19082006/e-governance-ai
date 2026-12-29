@@ -61,25 +61,34 @@ class Settings(BaseSettings):
     CORS_ORIGINS: Union[List[str], str] = []
     TRUST_PROXY_HEADERS: bool = False
 
-    # Multi-Provider AI Configuration (Gemini Key 1 Primary -> Gemini Key 2 Secondary -> Grok Fallback)
+    # Gemini-Only AI Configuration:
+    # Sequential rotation across GEMINI_API_KEY_1..10 (Grok disabled)
     GEMINI_API_KEY_1: str = ""
     GEMINI_API_KEY_2: str = ""
+    GEMINI_API_KEY_3: str = ""
+    GEMINI_API_KEY_4: str = ""
+    GEMINI_API_KEY_5: str = ""
+    GEMINI_API_KEY_6: str = ""
+    GEMINI_API_KEY_7: str = ""
+    GEMINI_API_KEY_8: str = ""
+    GEMINI_API_KEY_9: str = ""
+    GEMINI_API_KEY_10: str = ""
     GEMINI_BASE_URL: str = "https://generativelanguage.googleapis.com/v1beta"
-    GEMINI_MODEL: str = "gemini-3.8-flash"
+    GEMINI_MODEL: str = "gemini-2.5-flash"
 
-    GROK_API_KEY: str = ""
-    GROK_BASE_URL: str = "https://api.x.ai/v1"
-    GROK_MODEL: str = "grok-4.3"
-
-    # Bounded AI execution timeouts:
-    # - 3s connect timeout fails dead hosts fast
-    # - 7s max per provider slot prevents one hung slot from consuming the chain
-    # - 16s hard total deadline bounds all 3 sequential slots (gemini_primary -> gemini_secondary -> grok)
-    # - 30s slot cooldown avoids repeated long waits while an upstream provider/key is unavailable
+    # Bounded AI execution timeouts & key cooldowns:
+    # - 3s connect timeout fails unreachable hosts fast
+    # - 7s max per provider slot prevents one hung slot from stalling the chain
+    # - 20s hard total deadline bounds all configured slots (fits within 35s frontend timeout)
+    # - 30s transient cooldown on 429/5xx/timeout (honoring Retry-After up to 300s)
+    # - 3600s persistent cooldown on invalid/revoked credentials (401/403)
     AI_CONNECT_TIMEOUT_SECONDS: float = 3.0
     AI_TIMEOUT_SECONDS: float = 7.0
-    AI_TOTAL_DEADLINE_SECONDS: float = 16.0
+    AI_TOTAL_DEADLINE_SECONDS: float = 20.0
     AI_SLOT_COOLDOWN_SECONDS: float = 30.0
+    AI_INVALID_KEY_COOLDOWN_SECONDS: float = 3600.0
+    AI_MAX_RETRY_AFTER_SECONDS: float = 300.0
+    AI_TRANSIENT_RETRIES: int = 0
 
     # Rate Limiting
     AUTH_RATE_LIMIT_PER_MINUTE: int = 10
@@ -102,16 +111,6 @@ class Settings(BaseSettings):
         deprecated = {"gemini-1.0-pro", "gemini-1.5-flash", "gemini-1.5-pro", "gemini-2.0-flash"}
         if model.lower() in deprecated:
             raise ValueError(f"GEMINI_MODEL '{model}' is deprecated/shut down; use a currently supported Gemini model.")
-        return model
-
-    @field_validator("GROK_MODEL")
-    @classmethod
-    def validate_grok_model(cls, v: str) -> str:
-        model = (v or "").strip()
-        if not model or not model.startswith("grok-"):
-            raise ValueError("GROK_MODEL must be a valid xAI Grok model identifier.")
-        if model.lower() in {"grok-beta", "grok-1"}:
-            raise ValueError(f"GROK_MODEL '{model}' is deprecated; use a currently supported Grok model.")
         return model
 
     @field_validator("CORS_ORIGINS", mode="before")

@@ -86,14 +86,15 @@ export interface ServiceCenter {
   type: CenterType;
   address: string;
   city: string;
+  district?: string | null;
   state: string;
   pincode: string;
   lat: number;
   lng: number;
-  phone: string;
+  phone?: string | null;
   email?: string | null;
-  openingHours: string;
-  workingDays: string;
+  openingHours?: string | null;
+  workingDays?: string | null;
   servicesOffered: string[];
   isActive?: boolean;
   distanceKm?: number | null;
@@ -107,6 +108,13 @@ export interface SuggestedAction {
   action?: string;
 }
 
+export type ChatLocationStatus =
+  | 'coordinates_matched'
+  | 'coordinates_no_nearby'
+  | 'manual_query_matched'
+  | 'manual_query_no_match'
+  | 'location_required';
+
 export interface ChatMessage {
   id: string;
   sender: 'user' | 'assistant';
@@ -115,6 +123,9 @@ export interface ChatMessage {
   isError?: boolean;
   suggestedActions?: SuggestedAction[];
   sources?: Array<{ title?: string; url?: string; portal?: string }>;
+  nearbyCenters?: ServiceCenter[];
+  locationStatus?: ChatLocationStatus | null;
+  requiresManualLocation?: boolean;
 }
 
 export interface AdminStats {

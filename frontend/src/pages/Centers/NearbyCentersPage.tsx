@@ -50,18 +50,13 @@ export const NearbyCentersPage: React.FC = () => {
   const { t } = useTranslation();
   const { info, error } = useToast();
 
-  const [activeLocation, setActiveLocation] = useState<UserLocation>({
-    label: 'Detecting your location...',
-    lat: 10.7012,
-    lng: 79.5345,
-    city: 'Koothanallur',
-    isGps: false,
-  });
+  const [activeLocation, setActiveLocation] = useState<UserLocation | null>(null);
+  const [locationRequired, setLocationRequired] = useState(false);
 
   const [searchQuery, setSearchQuery] = useState('');
   const [debouncedQuery, setDebouncedQuery] = useState('');
   const [selectedType, setSelectedType] = useState<CenterType | 'all'>('all');
-  const [selectedRadius, setSelectedRadius] = useState<number | 'all'>('all');
+  const [selectedRadius, setSelectedRadius] = useState<number | 'all'>(50);
 
   const [centers, setCenters] = useState<ServiceCenter[]>([]);
   const [selectedCenter, setSelectedCenter] = useState<ServiceCenter | null>(null);
@@ -101,21 +96,20 @@ export const NearbyCentersPage: React.FC = () => {
       const loc = await locationService.detectLocation();
       if (loc) {
         setActiveLocation(loc);
+        setLocationRequired(false);
         localStorage.setItem('egov_selected_location', JSON.stringify(loc));
         info(`Location detected: ${loc.label}. Nearest centers updated.`);
       } else {
-        setActiveLocation({
-          label: 'Chennai, Tamil Nadu (Default)',
-          lat: 13.0827,
-          lng: 80.2707,
-          city: 'Chennai',
-          state: 'Tamil Nadu',
-          isGps: false,
-        });
-        info('Auto-location unavailable. Type your locality or select a preset town.');
+        setActiveLocation(null);
+        setLocationRequired(true);
+        setCenters([]);
+        setIsInitialLoading(false);
+        info('Location access denied or unavailable. Enter your city, district, or PIN code manually.');
       }
     } catch {
-      error('Could not detect location. Please type your locality or select a town.');
+      setLocationRequired(true);
+      setIsInitialLoading(false);
+      error('Could not detect location. Please enter your city, district, or PIN code.');
     } finally {
       setIsLocating(false);
     }
@@ -126,8 +120,9 @@ export const NearbyCentersPage: React.FC = () => {
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
-        if (parsed.lat && parsed.lng) {
+        if (typeof parsed.lat === 'number' && typeof parsed.lng === 'number') {
           setActiveLocation(parsed);
+          setLocationRequired(false);
           return;
         }
       } catch {
@@ -137,8 +132,15 @@ export const NearbyCentersPage: React.FC = () => {
     handleDetectLocation();
   }, [handleDetectLocation]);
 
-  // Fetch and sort centers based on active location
+  // Fetch and sort centers based on active location or explicit manual search
   const fetchCenters = async (isFirst = false) => {
+    if (!activeLocation && !debouncedQuery.trim()) {
+      setCenters([]);
+      setIsInitialLoading(false);
+      setIsSearching(false);
+      return;
+    }
+
     if (isFirst) {
       setIsInitialLoading(true);
     } else {
@@ -147,11 +149,15 @@ export const NearbyCentersPage: React.FC = () => {
     setLoadError(null);
 
     try {
-      const radiusKm = typeof selectedRadius === 'number' ? selectedRadius : undefined;
+      const coords = activeLocation
+        ? { lat: activeLocation.lat, lng: activeLocation.lng }
+        : undefined;
+      const radiusKm =
+        coords && typeof selectedRadius === 'number' ? selectedRadius : undefined;
       const data = await centersService.filterCenters(
         debouncedQuery,
         selectedType,
-        { lat: activeLocation.lat, lng: activeLocation.lng },
+        coords,
         radiusKm
       );
       setCenters(data);
@@ -181,6 +187,7 @@ export const NearbyCentersPage: React.FC = () => {
 
   const handleSelectLocation = (loc: UserLocation) => {
     setActiveLocation(loc);
+    setLocationRequired(false);
     localStorage.setItem('egov_selected_location', JSON.stringify(loc));
     info(`Location set to ${loc.label}. Nearest centers loaded.`);
   };
@@ -214,9 +221,9 @@ export const NearbyCentersPage: React.FC = () => {
           <label className="block text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center justify-between">
             <span className="flex items-center gap-1.5">
               <Compass className="w-3.5 h-3.5 text-teal" />
-              <span>Your Exact Location (Auto-suggest any town, village, or PIN code)</span>
+              <span>Your Location (GPS or type any city, district, or PIN code)</span>
             </span>
-            {activeLocation.isGps && (
+            {activeLocation?.isGps && (
               <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-300">
                 GPS Active
               </span>
@@ -225,21 +232,28 @@ export const NearbyCentersPage: React.FC = () => {
 
           {/* Autocomplete Input */}
           <LocationAutocomplete
-            currentLocationLabel={activeLocation.label}
+            currentLocationLabel={activeLocation?.label || ''}
             onSelectLocation={handleSelectLocation}
             onDetectLocation={handleDetectLocation}
             isLocating={isLocating}
           />
         </div>
 
+        {locationRequired && !activeLocation && (
+          <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200">
+            Browser geolocation was denied or is unavailable. Enter your <strong>city, district, or PIN code</strong> above or search by keyword below to view verified centers without guessing your city.
+          </div>
+        )}
+
         {/* Quick Town Chips */}
         <div className="flex items-center gap-2 overflow-x-auto pt-1 pb-1 scrollbar-none">
           <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider shrink-0 mr-1 flex items-center gap-1">
             <MapPin className="w-3.5 h-3.5 text-teal" />
-            <span>Nearby Places:</span>
+            <span>Select Town Manually:</span>
           </span>
           {QUICK_TOWNS.map((town) => {
             const isMatch =
+              activeLocation !== null &&
               Math.abs(town.lat - activeLocation.lat) < 0.05 &&
               Math.abs(town.lng - activeLocation.lng) < 0.05;
 
@@ -344,13 +358,25 @@ export const NearbyCentersPage: React.FC = () => {
             {centers.length === 0 ? (
               <div className="space-y-3">
                 <EmptyState
-                  title="No centers found within selected radius"
-                  message={`No verified centers match your filters near ${activeLocation.label}. Try selecting 'All Distances' or searching for another place.`}
-                  actionLabel="Show All Distances"
+                  title={
+                    locationRequired && !activeLocation && !debouncedQuery.trim()
+                      ? 'Location required to find nearby centers'
+                      : 'No verified centers found nearby'
+                  }
+                  message={
+                    activeLocation
+                      ? `No verified centers match your filters near ${activeLocation.label}. Try expanding the radius to 'All Distances' or searching by city/PIN code.`
+                      : 'Share browser location permission or type your city, district, or PIN code above to find verified centers.'
+                  }
+                  actionLabel={activeLocation ? 'Show All Distances' : 'Retry Browser Location'}
                   onAction={() => {
-                    setSearchQuery('');
-                    setSelectedType('all');
-                    setSelectedRadius('all');
+                    if (activeLocation) {
+                      setSearchQuery('');
+                      setSelectedType('all');
+                      setSelectedRadius('all');
+                    } else {
+                      void handleDetectLocation();
+                    }
                   }}
                 />
               </div>
@@ -402,18 +428,24 @@ export const NearbyCentersPage: React.FC = () => {
                       {center.name}
                     </h3>
                     <p className="text-xs text-slate-600 dark:text-slate-400 mb-3 leading-snug">
-                      {center.address}, {center.city} - {center.pincode}
+                      {center.address}, {center.city}, {center.state} - {center.pincode}
                     </p>
 
                     <div className="space-y-1 text-xs text-slate-500 dark:text-slate-400 mb-3">
                       <div className="flex items-center gap-1.5">
                         <Clock className="w-3.5 h-3.5 text-teal shrink-0" />
-                        <span>{center.openingHours} ({center.workingDays})</span>
+                        <span>
+                          {center.openingHours
+                            ? `${center.openingHours}${center.workingDays ? ` (${center.workingDays})` : ''}`
+                            : 'Operating hours not verified'}
+                        </span>
                       </div>
-                      <div className="flex items-center gap-1.5">
-                        <Phone className="w-3.5 h-3.5 text-teal shrink-0" />
-                        <span>{center.phone}</span>
-                      </div>
+                      {center.phone && (
+                        <div className="flex items-center gap-1.5">
+                          <Phone className="w-3.5 h-3.5 text-teal shrink-0" />
+                          <span>{center.phone}</span>
+                        </div>
+                      )}
                     </div>
 
                     <div className="flex flex-wrap gap-1 mb-3">
@@ -459,8 +491,10 @@ export const NearbyCentersPage: React.FC = () => {
               centers={centers}
               selectedCenter={selectedCenter}
               onSelectCenter={(c) => setSelectedCenter(c)}
-              userCoords={{ lat: activeLocation.lat, lng: activeLocation.lng }}
-              userLocationName={activeLocation.label}
+              userCoords={
+                activeLocation ? { lat: activeLocation.lat, lng: activeLocation.lng } : null
+              }
+              userLocationName={activeLocation?.label}
             />
           </div>
         </div>
